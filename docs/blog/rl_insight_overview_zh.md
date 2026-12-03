@@ -128,9 +128,9 @@ transfer_queue.metrics.enabled=True
 
 ### 参考链接
 
-- ➡️ RL-Insight 官方仓库：<https://github.com/verl-project/rl-insight>
-- ➡️ RL-Insight 在线文档：<https://rl-insight.readthedocs.io/en/latest/>
-- ➡️ 快速开始与安装指南：<https://github.com/verl-project/rl-insight/blob/main/docs/monitor/quick_start.md>
-- ➡️ 异步 RL 训练调优指南：<https://github.com/verl-project/rl-insight/blob/main/docs/tuning_case/async_mode_tuning_tutorial.md>
-- ➡️ 硬件与昇腾 NPU 监控指南：<https://github.com/verl-project/rl-insight/blob/main/docs/monitor/hardware/index.md>
-- ➡️ 问题反馈与交流：<https://github.com/verl-project/rl-insight/issues>
+- RL-Insight 官方仓库：<https://github.com/verl-project/rl-insight>
+- RL-Insight 在线文档：<https://rl-insight.readthedocs.io/en/latest/>
+- 快速开始与安装指南：<https://github.com/verl-project/rl-insight/blob/main/docs/monitor/quick_start.md>
+- 异步 RL 训练调优指南：<https://github.com/verl-project/rl-insight/blob/main/docs/tuning_case/async_mode_tuning_tutorial.md>
+- 硬件与昇腾 NPU 监控指南：<https://github.com/verl-project/rl-insight/blob/main/docs/monitor/hardware/index.md>
+- 问题反馈与交流：<https://github.com/verl-project/rl-insight/issues>
