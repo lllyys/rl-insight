@@ -1,6 +1,6 @@
 # RL-Insight: 面向 RL 训练的全链路在线可观测性工具
 
-> 当强化学习（RL）训练从单机脚本走向多机多卡的异步集群，吞吐掉队、长尾拖慢与显存尖刺往往隐藏在宏观均值曲线之下，仅靠宏观指标或事后翻日志很难定位根因。`RL-Insight` 是 `verl-project` 与 **MindStudio** 联合共建的开源全链路在线可观测工具，基于 Prometheus、Tempo 与 Grafana，以极低开销实时透视训练、推理、数据队列与硬件全链路状态，帮助团队在训练运行过程中实时定位瓶颈。在社区的 `Qwen3.5-35B` 全异步训练调优实践中，团队借助 `RL-Insight` 联看状态时间线、生成等待耗时、端到端吞吐与收敛曲线，快速锁定了兼顾效率与稳定性的最优 `staleness` 平衡点。
+> 当强化学习（RL）训练从单机脚本演进为多进程并行交织的分布式系统，吞吐下降、长尾拖慢与显存异常往往隐藏在宏观曲线之下。`RL-Insight` 是 `verl-project` 与 **MindStudio** 联合共建的开源在线观测工具，基于 Prometheus、Tempo 与 Grafana，以极低开销实时呈现训练、推理、数据队列与硬件全链路状态。在社区的 Qwen3.5-35B 全异步训练调优实践中，借助 `RL-Insight` 联看状态时间线、生成等待耗时与收敛曲线，快速锁定了吞吐与稳定性的最优 `staleness` 平衡点。
 
 ---
 
@@ -13,7 +13,7 @@
 - **WandB 等实验看板**：虽然在线，但展示的是被压缩后的平均指标——`idle_ratio` 只能告诉你“有空闲”，却无法指出哪张卡在等、谁阻塞了谁；
 - **传统 Profiler**：虽然细到算子级，却离线、分散且采集开销高，往往要等昂贵的训练跑完数小时才能事后分析。
 
-`RL-Insight` 正是为填补这两者之间的空白而生：训练侧采用轻量异步上报（发完即返回，几乎不引入额外训练开销），存储与展示全面复用成熟的 Prometheus、Tempo 与 Grafana，让工程师在训练过程中就能实时观测状态、定位瓶颈并及时调整。
+`RL-Insight` 正是为填补这两者之间的空白而生：训练侧采用轻量异步上报（发完即返回，几乎不引入额外训练开销），存储与展示全面复用成熟的 Prometheus、Tempo 与 Grafana，让工程师在训练过程中就能“边跑边看、及时止损”。
 
 ![图 1：RL-Insight 在线观测整体架构。训练侧轻量异步上报与子系统原生 /metrics 统一汇聚至 Prometheus 与 Tempo，在 Grafana 中按同一时间轴与 Run 身份关联呈现。](https://github.com/verl-project/rl-insight/raw/main/assets/monitor/rl-insight-monitor-architecture.svg)
 
@@ -21,11 +21,11 @@
 
 ## 二、`RL-Insight` 的六个核心观测能力
 
-打开 `RL-Insight` 预置的 Grafana 看板，可以从六个维度快速看清一次大规模 RL 训练的完整现场：
+打开 `RL-Insight` 预置的 Grafana 看板，可以从六个维度快速看清一次 RL 训练的完整现场：
 
 ### 1. `RL State Timeline`（全局状态时间线）
 按 `rank_*`（训练卡）与 `replica_*`（推理副本）展开泳道，将 `vllm_generate`、`actor_compute_log_prob`、`ref_compute_log_prob`、`actor_update` 等核心阶段按真实时间轴铺成甘特图：
-- **识别长尾与空转**：无论是同步模式下的长尾拖慢，还是跨副本负载不均，哪个实例提前变黑干等、谁拖住了全队，一眼即可辨认；
+- **识别长尾与空转**：同步模式下，哪个推理副本早早变黑干等、谁被超长回复拖住了全队，一眼即可辨认；
 - **评估异步重叠度**：异步模式下，直观看到训推两个卡池是否严丝合缝地并行运转，快速定位周期性等待气泡与阶段切换卡顿。
 
 ![图 2：Separate Async（分离异步）模式状态时间线。训推分池并行，横轴为真实时间，纵轴按训练 rank 与推理 replica 展开，可直观观察训推重叠度与等待气泡。](https://github.com/mengchengTang/verl-data/raw/master/separate_async_timeline.png)
@@ -67,7 +67,7 @@
 
 ## 三、社区案例：Qwen3.5-35B 全异步（Fully Async）陈旧度权衡
 
-在全异步（Fully Async）模式下，适度放宽样本陈旧度（`staleness`）可以减少训推互等、提升吞吐，但陈旧度过高又会引入离策略（off-policy）偏差、导致训练震荡。在社区贡献的 `Qwen3.5-35B` 全异步调优实践中，实验基于 `verl` Fully Async 模式，采用 **`train nodes = 32`、`rollout nodes = 96`、`gen_tp = 4`、`test_freq = 5`**（每 5 步执行一次 validation）的集群配置，依托 `RL-Insight` 对 `staleness = 0.3`、`0.5`、`0.7` 等多组设置做了全链路同屏对照：
+在全异步（Fully Async）模式下，适度放宽样本陈旧度（`staleness`）可以减少训推互等、提升吞吐，但陈旧度过高又会引入离策略（off-policy）偏差、导致训练震荡。在社区贡献的 `Qwen3.5-35B` 全异步调优实践中，实验基于 `verl` Fully Async 模式，采用 **`train nodes = 32`、`rollout nodes = 96`、`gen_tp = 4`、`test_freq = 5`**（每 5 步执行一次 validation）的集群配置，依托 `RL-Insight` 对 `staleness = 0.3`、`0.5`、`0.7` 三组设置做了多维度同屏对照：
 
 ![图 7：Qwen3.5-35B Fully Async 参数版本时间线（staleness = 0.3）。纵轴按副本展开，时间线中黄线分割的是参数版本（parameter version），便于评估异步陈旧度与等待气泡。](https://github.com/verl-project/rl-insight/raw/main/assets/doc/async_mode_tuning/image16.png)
 
@@ -81,7 +81,7 @@
 
 1. **空泡改善**：将 `staleness` 调大后，从 step 2 开始，训推之间的空泡覆盖明显变好；
 2. **等待收益趋平**：在 `fully async` 模式下，`timing_s/gen` 代表 Trainer 等待 Rollouter 生成样本的时间，当 `staleness >= 0.5` 时，`timing_s/gen` 在不同配置下基本在同一区间震荡，继续调大的边际收益有限；
-3. **收敛与纠偏权衡**：增大 `staleness` 后，Reward 震荡幅度明显增大，但验证集准确率（Accuracy）仍相对稳定上升；同时不同 RS + IS 纠偏策略对 Reward 走势影响显著，放宽 `staleness` 时需结合纠偏策略稳住收敛，不能仅凭系统吞吐做决策；
+3. **收敛与纠偏权衡**：增大 `staleness` 后，Reward 震荡幅度明显增大，但验证集准确率（Accuracy）仍相对稳定上升；同时 RS + IS 策略对 Reward 走势影响显著，因此不能仅凭系统吞吐选择 `staleness`；
 4. **Validation 空泡优化**：每训练 5 步进入 validation 时，Trainer 侧会出现周期性闲置空等，可通过开启 **`use_trainer_do_validate`** 让 Trainer 参与验证推理来消除这部分空泡。
 
 综合效率与收敛稳定性，团队最终选定 **`staleness = 0.5`** 作为最优平衡点。
@@ -101,7 +101,7 @@
 
 ## 五、总结
 
-当大规模 RL 训练走向组件化与全异步化，能否在运行中实时看清系统全貌，直接决定了集群算力利用率与调优收敛速度。作为 `verl-project` 与 **MindStudio** 联合共建的开源可观测项目，`RL-Insight` 用极低的采集代价，将训练、推理、数据队列与昇腾 NPU 等底层硬件还原为同一条时间轴上的透明现场，帮助团队在训练过程中持续定位瓶颈、优化算力利用与调优效率。
+当大规模 RL 训练走向组件化与异步化，能否在运行中看清系统全貌，直接决定了调优效率与算力利用率。作为 `verl-project` 与 **MindStudio** 联合共建的开源可观测项目，`RL-Insight` 用足够轻的采集代价，将训练、推理、队列与硬件还原为同一条时间轴上的透明现场，帮助开发者从“翻日志猜瓶颈”走向“看图说话、精准调优”。
 
 欢迎访问开源仓库体验与反馈，也欢迎分享你在真实集群上的调优实践。
 
