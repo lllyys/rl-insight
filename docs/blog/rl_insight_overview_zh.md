@@ -67,7 +67,7 @@
 
 ## 三、社区案例：Qwen3.5-35B 全异步（Fully Async）陈旧度权衡
 
-在全异步（Fully Async）模式下，适度放宽样本陈旧度（`staleness`）可以减少训推互等、提升吞吐，但陈旧度过高又会引入离策略（off-policy）偏差、导致训练震荡。在社区贡献的 `Qwen3.5-35B` 全异步调优实践中，实验基于 `verl` Fully Async 模式，采用 **`train nodes = 32`、`rollout nodes = 96`、`gen_tp = 4`、`test_freq = 5`**（每 5 步执行一次 validation）的百卡级集群配置，依托 `RL-Insight` 对 `staleness = 0.3`、`0.5`、`0.7` 等多组设置做了全链路同屏对照：
+在全异步（Fully Async）模式下，适度放宽样本陈旧度（`staleness`）可以减少训推互等、提升吞吐，但陈旧度过高又会引入离策略（off-policy）偏差、导致训练震荡。在社区贡献的 `Qwen3.5-35B` 全异步调优实践中，实验基于 `verl` Fully Async 模式，采用 **`train nodes = 32`、`rollout nodes = 96`、`gen_tp = 4`、`test_freq = 5`**（每 5 步执行一次 validation）的集群配置，依托 `RL-Insight` 对 `staleness = 0.3`、`0.5`、`0.7` 等多组设置做了全链路同屏对照：
 
 ![图 7：Qwen3.5-35B Fully Async 参数版本时间线（staleness = 0.3）。纵轴按副本展开，时间线中黄线分割的是参数版本（parameter version），便于评估异步陈旧度与等待气泡。](https://github.com/verl-project/rl-insight/raw/main/assets/doc/async_mode_tuning/image16.png)
 
