@@ -71,13 +71,11 @@
 
 ![图 7：Qwen3.5-35B Fully Async 参数版本时间线（staleness = 0.3）。纵轴按副本展开，时间线中黄线分割的是参数版本（parameter version），便于评估异步陈旧度与等待气泡。](https://github.com/verl-project/rl-insight/raw/main/assets/doc/async_mode_tuning/image16.png)
 
-![图 8：Qwen3.5-35B Fully Async 参数版本时间线（staleness = 0.5）。相比 staleness = 0.3，黄线分割的各参数版本间 Rollout 色块明显更连续，等待气泡大幅减少。](https://github.com/verl-project/rl-insight/raw/main/assets/doc/async_mode_tuning/image20.jpg)
+![图 8：不同 staleness 设置下的生成等待耗时（timing_s/gen）对比。staleness 从 0.3 放宽至 0.5 后等待耗时显著下降，继续提高带来的缩短收益趋于平缓。](../../assets/blog/rl_insight_overview_zh/image22.png)
 
-![图 9：不同 staleness 设置下的生成等待耗时（timing_s/gen）对比。staleness 从 0.3 放宽至 0.5 后等待耗时显著下降，继续提高带来的缩短收益趋于平缓。](../../assets/blog/rl_insight_overview_zh/image22.png)
+![图 9：不同 staleness 设置下的端到端吞吐（perf/throughput）对比。staleness 提升至 0.5 后，随着等待气泡收敛，整体吞吐中枢同步抬升。](../../assets/blog/rl_insight_overview_zh/image23.png)
 
-![图 10：不同 staleness 设置下的端到端吞吐（perf/throughput）对比。staleness 提升至 0.5 后，随着等待气泡收敛，整体吞吐中枢同步抬升。](../../assets/blog/rl_insight_overview_zh/image23.png)
-
-![图 11：不同 staleness 设置下的验证集准确率（val-core/math_dapo/acc/mean@1）变化曲线。放宽 staleness 至 0.5 后，验证集准确率依然保持稳步上升并达到 0.86～0.87。](../../assets/blog/rl_insight_overview_zh/image25.png)
+![图 10：不同 staleness 设置下的验证集准确率（val-core/math_dapo/acc/mean@1）变化曲线。放宽 staleness 至 0.5 后，验证集准确率依然保持稳步上升并达到 0.86～0.87。](../../assets/blog/rl_insight_overview_zh/image25.png)
 
 结合以上时间线与曲线对照，团队得出四条关键发现：
 
