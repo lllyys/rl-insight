@@ -77,6 +77,8 @@
 
 ![图 10：不同 staleness 设置下的端到端吞吐（perf/throughput）对比。staleness 提升至 0.5 后，随着等待气泡收敛，整体吞吐中枢同步抬升。](../../assets/blog/rl_insight_overview_zh/image23.png)
 
+![图 11：不同 staleness 设置下的验证集准确率（val-core/math_dapo/acc/mean@1）变化曲线。放宽 staleness 至 0.5 后，验证集准确率依然保持稳步上升并达到 0.86～0.87。](../../assets/blog/rl_insight_overview_zh/image25.png)
+
 结合以上时间线与曲线对照，团队得出四条关键发现：
 
 1. **空泡改善**：将 `staleness` 调大后，从 step 2 开始，训推之间的空泡覆盖明显变好；
@@ -86,7 +88,7 @@
 
 综合效率与收敛稳定性，团队最终选定 **`staleness = 0.5`** 作为最优平衡点。
 
-> **性能与调优价值小结**：在本篇 `Qwen3.5-35B` 全异步实战案例中，依托 `RL-Insight` 对状态时间线空泡与多维训练曲线的同屏对照，将 `staleness` 从 `0.3` 调优至 `0.5` 后，Trainer 侧生成等待空耗（`timing_s/gen`）压降超 **60%**，端到端吞吐（`perf/throughput`）稳态中枢提升约 **15%～20%**，同时保持了稳定的收敛表现，并同步定位出 `test_freq = 5` 引发的周期性验证空泡及消泡手段。
+> **性能与调优价值小结**：在本篇 `Qwen3.5-35B` 全异步实战案例中，依托 `RL-Insight` 对状态时间线空泡与多维训练曲线的同屏对照，将 `staleness` 从 `0.3` 调优至 `0.5` 后，Trainer 侧生成等待空耗（`timing_s/gen`）压降超 **60%**，端到端吞吐（`perf/throughput`）稳态中枢提升约 **15%～20%**，验证集准确率（Accuracy）稳步升至 **0.86～0.87**，并同步定位出 `test_freq = 5` 引发的周期性验证空泡及消泡手段。
 
 ---
 
