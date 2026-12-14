@@ -92,29 +92,12 @@
 
 ---
 
-## 四、三步上手
+## 四、快速上手
 
-在 `verl` 中启用 `RL-Insight` 无需改动训练主代码，按以下三步即可跑通：
+`RL-Insight` 支持一键部署本地观测服务端（Prometheus + Tempo + Grafana），并提供开箱即用的框架接入支持：
 
-**第一步：安装并一键启动观测服务端**（也支持 All-in-One Docker 镜像；无外网环境可加 `--local-archive`，端口冲突可加 `--auto-port`）：
-```bash
-pip install rl-insight
-rl-insight server install && rl-insight server start --detach
-```
-
-**第二步：在训练节点配置服务端地址**（多机 Ray 集群可写入 `runtime_env.yaml` 或在各节点统一透传）：
-```bash
-export RL_INSIGHT_SERVER_URL="http://<server-ip>:18080"
-```
-
-**第三步：在 `verl` 启动命令中打开开关**：
-```bash
-trainer.logger='["console","rl_insight"]' \
-actor_rollout_ref.rollout.disable_log_stats=False \
-transfer_queue.metrics.enabled=True
-```
-
-启动后打开浏览器访问 Grafana（默认端口 `3000`），进入 `Dashboards → verl` 即可实时查看全链路视图。
+- **快速体验（Hello World）**：若希望先在本地跑通最小观测闭环，可参考官方 [Quick Start 指南](https://rl-insight.readthedocs.io/en/latest/tutorial/quick_start.html)，几分钟内完成服务端启动、示例指标/状态上报与 Grafana 看板预览。
+- **在 `verl` 训练中接入**：无需改动训练主代码，配置服务端地址并开启 `rl_insight` logger 即可采集全链路指标，完整配置与多机 Ray 透传方式详见 [`verl` 官方 RL-Insight 接入指南](https://verl.readthedocs.io/en/latest/advance/rl_insight.html)。
 
 ---
 
@@ -130,6 +113,8 @@ transfer_queue.metrics.enabled=True
 
 - RL-Insight 官方仓库：<https://github.com/verl-project/rl-insight>
 - RL-Insight 在线文档：<https://rl-insight.readthedocs.io/en/latest/>
+- Quick Start 指南：<https://rl-insight.readthedocs.io/en/latest/tutorial/quick_start.html>
+- `verl` 官方 RL-Insight 接入指南：<https://verl.readthedocs.io/en/latest/advance/rl_insight.html>
 - 快速开始与安装指南：<https://github.com/verl-project/rl-insight/blob/main/docs/tutorial/quick_start.md>
 - 异步 RL 训练调优指南：<https://github.com/verl-project/rl-insight/blob/main/docs/tuning_cases/async_rl_training_tuning_guide.md>
 - 硬件与昇腾 NPU 监控指南：<https://github.com/verl-project/rl-insight/blob/main/docs/advanced_features/hardware/index.md>
