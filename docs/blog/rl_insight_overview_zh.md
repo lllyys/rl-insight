@@ -35,7 +35,7 @@
 - **效率与均衡**：每步与各子阶段耗时（`timing_s/step` / `update_actor` / `gen`）、端到端吞吐（`perf/throughput`）、算力利用率（`perf/mfu/actor`），以及 DP 负载均衡前后的序列长度差（`global_seqlen/minmax_diff` / `balanced_max`）；
 - **收敛与质量**：`actor/loss`、`critic/rewards/mean`、`actor/kl_loss`、`actor/entropy`、`actor/grad_norm` 以及回答截断率（`response_length/clip_ratio`），确保系统提速不牺牲模型效果。
 
-![图 3：训练端核心指标（Reward，critic/rewards/mean）按 Step 变化曲线示例。可直观对比不同配置下的奖励收敛走势。](../../assets/blog/rl_insight_overview_zh/image24.png)
+![图 3：Trainer 监控面板（dynamic_resource 分组）按 Step 变化曲线示例。呈现队列长度（mq_size）、整体与训推资源利用率（resource_utilization / rollout_resource_utilization / train_resource_utilization）及训练分配/计算耗时（train_allocated_time_s / train_compute_time_s）等动态资源指标。](../../assets/blog/rl_insight_overview_zh/image24.png)
 
 ### 3. `Rollout Server` 指标
 直接拉取 vLLM / SGLang 推理引擎原生的 `/metrics` 接口，无需在训练代码里重复埋点，按 `replica` 拆开透视每个推理副本的内部状态：
