@@ -780,6 +780,7 @@ def test_tempo_traceql_select_projection_and_custom_preservation() -> None:
             '{ name = "a | select(b)" }',
             "select(span.project)",
             '{ span.service = "actor" }',
+            '  { span.service = "actor" }  ',
             '{ span.project = "proj-x" } | select(span.lane_id, span."metric.name")',
         ):
             res_custom = client.query_traces(traceql=custom_query)

@@ -1002,7 +1002,7 @@ class QueryClient:
         max_bytes: int,
     ) -> dict[str, Any]:
         if traceql and str(traceql).strip():
-            eff_traceql = str(traceql).strip()
+            eff_traceql = str(traceql)
         else:
             preds: list[str] = []
             if project:
