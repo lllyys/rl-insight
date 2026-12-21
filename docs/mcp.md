@@ -69,15 +69,16 @@ Add to `.cursor/mcp.json`:
 
 ### T3 Code
 
-Register via T3 Code MCP server settings (`streamable-http` / `http`):
+Register via `t3_mcp_server_update`:
 
 ```json
 {
   "name": "rl-insight",
-  "transport": "streamable-http",
-  "url": "http://127.0.0.1:18081/mcp",
-  "headers": {
-    "Authorization": "Bearer your-secret-token"
+  "server": {
+    "url": "http://127.0.0.1:18081/mcp",
+    "headers": {
+      "Authorization": "Bearer your-secret-token"
+    }
   }
 }
 ```
