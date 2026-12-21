@@ -774,18 +774,17 @@ def test_tempo_traceql_select_projection_and_custom_preservation() -> None:
         assert res_lanes["lanes"][0]["count"] == 1
         assert res_lanes["lanes"][0]["total_ms"] == 25.0
 
-        # 3) Custom traceql WITHOUT select(...) gets | select(...) appended
-        client.query_traces(traceql='{ span.project = "proj-x" }')
-        q_custom_plain = seen_queries[-1]
-        assert q_custom_plain.startswith('{ span.project = "proj-x" } | select(')
-        assert q_custom_plain.count("| select(") == 1
-
-        # 4) Custom traceql ALREADY containing | select(...) is preserved verbatim
-        custom_with_select = '{ span.project = "proj-x" } | select(span.lane_id, span."metric.name")'
-        res_custom = client.query_traces(traceql=custom_with_select)
-        q_custom_select = seen_queries[-1]
-        assert q_custom_select == custom_with_select
-        assert q_custom_select.lower().count("select(") == 1
-        assert res_custom["traceql"] == custom_with_select
+        # 3) Custom traceql is ALWAYS passed through verbatim without regex rewriting
+        for custom_query in (
+            "{} with(foo=0.5)",
+            '{ name = "a | select(b)" }',
+            "select(span.project)",
+            '{ span.service = "actor" }',
+            '{ span.project = "proj-x" } | select(span.lane_id, span."metric.name")',
+        ):
+            res_custom = client.query_traces(traceql=custom_query)
+            q_custom = seen_queries[-1]
+            assert q_custom == custom_query
+            assert res_custom["traceql"] == custom_query
     finally:
         tempo.close()
