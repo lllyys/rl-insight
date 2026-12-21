@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 import json
 import logging
 import urllib.parse
 from collections.abc import Iterable
 from typing import Any
 
-from ..query import DEFAULT_MAX_RESPONSE_BYTES, QueryClient, is_loopback_host
+from ..query import DEFAULT_MAX_RESPONSE_BYTES, QueryClient, ReadOnlyBackendError, is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -100,13 +101,10 @@ class _SecurityASGIMiddleware:
             return False
         if is_loopback_host(hostname):
             return True
-        if hostname == self.bind_host.strip().lower().strip("[]"):
+        bind_norm = self.bind_host.strip().lower().strip("[]")
+        if bind_norm not in {"0.0.0.0", "::"} and hostname == bind_norm:
             return True
         if hostname in self.allowed_hosts:
-            return True
-        # When bound to wildcard 0.0.0.0 / ::, allow non-empty valid hostnames if explicitly allowed
-        # or if auth_token is configured (still reject malformed/empty Host).
-        if self.bind_host.strip().strip("[]") in {"0.0.0.0", "::"} and self.auth_token:
             return True
         return False
 
@@ -166,6 +164,7 @@ class _SecurityASGIMiddleware:
 def create_mcp_server(
     client: QueryClient,
     *,
+    host: str = DEFAULT_MCP_HOST,
     path: str = DEFAULT_MCP_PATH,
 ) -> Any:
     """Create an MCPServer (mcp v2) or FastMCP (mcp v1) delegating all calls to *client*."""
@@ -173,15 +172,50 @@ def create_mcp_server(
         from mcp.server.mcpserver import MCPServer
 
         mcp = MCPServer(name="rl-insight")
+        mcp._rl_insight_sdk_major = 2  # type: ignore[attr-defined]
     except ImportError:
         from mcp.server.fastmcp import FastMCP
 
-        mcp = FastMCP(
-            name="rl-insight",
-            stateless_http=True,
-            json_response=True,
-            streamable_http_path=path,
-        )
+        fastmcp_kwargs: dict[str, Any] = {
+            "name": "rl-insight",
+            "stateless_http": True,
+            "json_response": True,
+            "streamable_http_path": path,
+        }
+        init_params = inspect.signature(FastMCP.__init__).parameters
+        if "host" in init_params:
+            fastmcp_kwargs["host"] = host
+        if "transport_security" in init_params:
+            try:
+                from mcp.server.transport_security import TransportSecuritySettings
+
+                # Outer _SecurityASGIMiddleware is the single authoritative Host/Origin
+                # allowlist enforcer; disable FastMCP's internal loopback-only check so
+                # outer-authorized LAN/custom hosts are not rejected inside FastMCP.
+                fastmcp_kwargs["transport_security"] = TransportSecuritySettings(
+                    enable_dns_rebinding_protection=False
+                )
+            except ImportError:
+                pass
+        mcp = FastMCP(**fastmcp_kwargs)
+        mcp._rl_insight_sdk_major = 1  # type: ignore[attr-defined]
+
+    tool_error_cls: type[Exception] | None = None
+    if getattr(mcp, "_rl_insight_sdk_major", 2) >= 2:
+        try:
+            from mcp.server.mcpserver.exceptions import ToolError
+
+            tool_error_cls = ToolError
+        except ImportError:
+            tool_error_cls = None
+
+    def _call_tool(fn: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return fn(**kwargs)
+        except (ValueError, ReadOnlyBackendError) as exc:
+            if tool_error_cls is not None:
+                raise tool_error_cls(str(exc)) from exc
+            raise
 
     @mcp.tool(
         name="list_experiments",
@@ -199,7 +233,8 @@ def create_mcp_server(
         timeout: float | None = None,
         max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
-        return client.list_experiments(
+        return _call_tool(
+            client.list_experiments,
             project=project,
             experiment_name=experiment_name,
             lookback_hours=lookback_hours,
@@ -236,7 +271,8 @@ def create_mcp_server(
         timeout: float | None = None,
         max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
-        return client.query_metrics(
+        return _call_tool(
+            client.query_metrics,
             metric=metric,
             promql=promql,
             discover_pattern=discover_pattern,
@@ -285,7 +321,8 @@ def create_mcp_server(
         timeout: float | None = None,
         max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
-        return client.query_traces(
+        return _call_tool(
+            client.query_traces,
             trace_id=trace_id,
             traceql=traceql,
             project=project,
@@ -337,15 +374,16 @@ def create_http_app(
         timeout=timeout,
         max_response_bytes=max_response_bytes,
     )
-    mcp = create_mcp_server(client, path=path)
-    try:
+    mcp = create_mcp_server(client, host=host, path=path)
+    sdk_major = getattr(mcp, "_rl_insight_sdk_major", 2)
+    if sdk_major >= 2:
         inner_app = mcp.streamable_http_app(
             streamable_http_path=path,
             stateless_http=True,
             json_response=True,
             host=host,
         )
-    except TypeError:
+    else:
         inner_app = mcp.streamable_http_app()
     return _SecurityASGIMiddleware(
         inner_app,

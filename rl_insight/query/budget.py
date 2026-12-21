@@ -71,7 +71,9 @@ def enforce_json_budget(
     - Valid parseable JSON with ``truncated=True`` and ``"response_bytes_budget"``
       in ``truncation_reasons`` whenever trimming occurs.
     """
-    budget = max(256, int(max_bytes))
+    budget = int(max_bytes)
+    if budget <= 0:
+        raise ValueError(f"max_bytes must be positive, got {max_bytes!r}")
     if _stamp_response_bytes(payload) <= budget:
         return payload
 
@@ -106,14 +108,19 @@ def enforce_json_budget(
             if _stamp_response_bytes(payload) <= budget:
                 return payload
 
-    # 3) Last resort: minimal valid envelope guaranteed to fit.
+    # 3) Last resort: minimal valid envelope; reject if budget cannot fit it.
     minimal: dict[str, Any] = {
         "truncated": True,
         "truncation_reasons": ["response_bytes_budget"],
     }
     if list_key:
         minimal[list_key] = []
-    _stamp_response_bytes(minimal)
+    min_size = _stamp_response_bytes(minimal)
+    if min_size > budget:
+        raise ValueError(
+            f"max_response_bytes={budget} is too small for minimal valid JSON response "
+            f"({min_size} bytes required)."
+        )
     return minimal
 
 
@@ -124,7 +131,9 @@ def truncate_utf8_text(
     suffix: str = "\n...[truncated]",
 ) -> tuple[str, bool]:
     """Truncate *text* to <= *max_bytes* UTF-8 bytes without splitting multi-byte chars."""
-    budget = max(16, int(max_bytes))
+    budget = int(max_bytes)
+    if budget <= 0:
+        raise ValueError(f"max_bytes must be positive, got {max_bytes!r}")
     raw = text.encode("utf-8")
     if len(raw) <= budget:
         return text, False

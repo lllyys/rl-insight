@@ -47,7 +47,7 @@ test = [
   "pytest",
 ]
 mcp = [
-  "mcp>=1.6.0",
+  "mcp>=1.22.0",
 ]
 
 [project.scripts]

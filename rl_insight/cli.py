@@ -315,11 +315,28 @@ def _emit_query_output(kind: str, payload: dict, args: argparse.Namespace) -> in
     import json
     from .query import format_summary
 
+    budget = int(args.max_response_bytes)
     if args.output_format == "json":
-        print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     else:
-        print(format_summary(kind, payload, max_bytes=args.max_response_bytes))
+        if budget <= 1:
+            raise ValueError(f"max_response_bytes={budget} is too small for summary output.")
+        text = format_summary(kind, payload, max_bytes=budget - 1) + "\n"
+    encoded_len = len(text.encode("utf-8"))
+    if encoded_len > budget:
+        raise ValueError(
+            f"Final encoded output ({encoded_len} bytes including trailing newline) "
+            f"exceeds max_response_bytes={budget}."
+        )
+    sys.stdout.write(text)
     return 0
+
+
+def _cli_json_budget(args: argparse.Namespace) -> int:
+    budget = int(args.max_response_bytes)
+    if budget <= 1:
+        raise ValueError(f"max_response_bytes={budget} is too small for CLI output.")
+    return budget - 1
 
 
 def _handle_query_experiments(args: argparse.Namespace) -> int:
@@ -331,7 +348,7 @@ def _handle_query_experiments(args: argparse.Namespace) -> int:
             prometheus_url=prom_url,
             tempo_url=tempo_url,
             timeout=args.timeout,
-            max_response_bytes=args.max_response_bytes,
+            max_response_bytes=_cli_json_budget(args),
         )
         payload = client.list_experiments(
             project=args.project,
@@ -342,10 +359,10 @@ def _handle_query_experiments(args: argparse.Namespace) -> int:
             limit=args.limit,
             timeout=args.timeout,
         )
+        return _emit_query_output("experiments", payload, args)
     except (ValueError, ReadOnlyBackendError, OSError) as exc:
         print(f"Query failed: {exc}", file=sys.stderr)
         return 1
-    return _emit_query_output("experiments", payload, args)
 
 
 def _handle_query_metrics(args: argparse.Namespace) -> int:
@@ -357,7 +374,7 @@ def _handle_query_metrics(args: argparse.Namespace) -> int:
             prometheus_url=prom_url,
             tempo_url=tempo_url,
             timeout=args.timeout,
-            max_response_bytes=args.max_response_bytes,
+            max_response_bytes=_cli_json_budget(args),
         )
         payload = client.query_metrics(
             metric=args.metric,
@@ -377,10 +394,10 @@ def _handle_query_metrics(args: argparse.Namespace) -> int:
             limit=args.limit,
             timeout=args.timeout,
         )
+        return _emit_query_output("metrics", payload, args)
     except (ValueError, ReadOnlyBackendError, OSError) as exc:
         print(f"Query failed: {exc}", file=sys.stderr)
         return 1
-    return _emit_query_output("metrics", payload, args)
 
 
 def _handle_query_traces(args: argparse.Namespace) -> int:
@@ -392,7 +409,7 @@ def _handle_query_traces(args: argparse.Namespace) -> int:
             prometheus_url=prom_url,
             tempo_url=tempo_url,
             timeout=args.timeout,
-            max_response_bytes=args.max_response_bytes,
+            max_response_bytes=_cli_json_budget(args),
         )
         payload = client.query_traces(
             trace_id=args.trace_id,
@@ -416,10 +433,10 @@ def _handle_query_traces(args: argparse.Namespace) -> int:
             aggregate_lanes=args.aggregate_lanes,
             timeout=args.timeout,
         )
+        return _emit_query_output("traces", payload, args)
     except (ValueError, ReadOnlyBackendError, OSError) as exc:
         print(f"Query failed: {exc}", file=sys.stderr)
         return 1
-    return _emit_query_output("traces", payload, args)
 
 
 def _add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -443,6 +460,12 @@ def _add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         default=False,
         help="Explicitly allow non-loopback bind without --auth-token (prints security WARNING).",
+    )
+    mcp_parser.add_argument(
+        "--allowed-hosts",
+        action="append",
+        default=None,
+        help="Additional allowed Host header hostnames (comma-separated or repeatable).",
     )
     mcp_parser.add_argument("--timeout", type=float, default=15.0, help="Backend HTTP timeout in seconds.")
     mcp_parser.add_argument(
@@ -468,6 +491,14 @@ def _handle_mcp_serve(args: argparse.Namespace) -> int:
 
     try:
         prom_url, tempo_url = _resolve_backend_urls(args)
+        allowed_hosts: list[str] | None = None
+        if args.allowed_hosts:
+            allowed_hosts = [
+                h.strip()
+                for item in args.allowed_hosts
+                for h in str(item).split(",")
+                if h.strip()
+            ]
         return serve_http(
             prometheus_url=prom_url,
             tempo_url=tempo_url,
@@ -476,6 +507,7 @@ def _handle_mcp_serve(args: argparse.Namespace) -> int:
             path=args.path,
             auth_token=args.auth_token,
             allow_insecure_no_auth=args.allow_insecure_no_auth,
+            allowed_hosts=allowed_hosts,
             timeout=args.timeout,
             max_response_bytes=args.max_response_bytes,
         )

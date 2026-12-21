@@ -428,6 +428,40 @@ def test_real_process_streamable_http_e2e() -> None:
         tr_data = json.loads(res_tr["result"]["content"][0]["text"])
         assert tr_data["returned_traces"] == 1
         assert tr_data["traces"][0]["trace_id"] == "abcdef1234567890"
+
+        # 6) Warning 4: Error contract consistency between MCP and CLI on invalid params
+        st_err, res_err = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "query_metrics",
+                    "arguments": {"promql": "up", "project": "e2e-proj"},
+                },
+            },
+            auth=auth_hdr,
+        )
+        assert st_err == 200
+        assert res_err.get("result", {}).get("isError") is True or "error" in res_err
+        err_text = json.dumps(res_err)
+        assert "cannot be combined" in err_text
+
+        st_budget_err, res_budget_err = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_experiments",
+                    "arguments": {"max_response_bytes": 64},
+                },
+            },
+            auth=auth_hdr,
+        )
+        assert st_budget_err == 200
+        assert res_budget_err.get("result", {}).get("isError") is True or "error" in res_budget_err
+        assert "too small" in json.dumps(res_budget_err)
     finally:
         proc.terminate()
         try:
@@ -437,3 +471,101 @@ def test_real_process_streamable_http_e2e() -> None:
         mock_httpd.shutdown()
         mock_httpd.server_close()
         mock_thread.join(timeout=2)
+
+
+# ---------------------------------------------------------------------------
+# Blocker #3 & Warning 1: Wildcard bind Host allowlist & FastMCP LAN alignment
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("bind_host", ["0.0.0.0", "::"])
+def test_blocker3_wildcard_bind_enforces_host_allowlist(bind_host: str) -> None:
+    app_default = create_http_app(
+        host=bind_host,
+        auth_token="wildcard-secret",
+    )
+
+    # Arbitrary/malicious Host MUST be rejected even with valid Bearer token
+    st_evil, _, _ = asyncio.run(
+        _call_asgi(
+            app_default,
+            headers=[
+                (b"host", b"evil.attacker.com:18081"),
+                (b"authorization", b"Bearer wildcard-secret"),
+            ],
+        )
+    )
+    assert st_evil == 403
+
+    # Explicit allowed_hosts permits only listed LAN/custom hosts
+    app_lan = create_http_app(
+        host=bind_host,
+        auth_token="wildcard-secret",
+        allowed_hosts=["10.0.0.5", "rl-insight.internal"],
+    )
+    st_evil2, _, _ = asyncio.run(
+        _call_asgi(
+            app_lan,
+            headers=[
+                (b"host", b"evil.attacker.com:18081"),
+                (b"authorization", b"Bearer wildcard-secret"),
+            ],
+        )
+    )
+    assert st_evil2 == 403
+
+    # Outer-authorized LAN host MUST NOT be rejected by inner FastMCP (Warning 1)
+    init_body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "pytest-lan", "version": "0.1"},
+            },
+        }
+    ).encode("utf-8")
+
+    async def _run_with_lifespan() -> tuple[int, dict[str, str], bytes]:
+        # Run ASGI lifespan startup/shutdown so FastMCP/MCPServer task group is initialized
+        startup_done = asyncio.Event()
+        shutdown_trigger = asyncio.Event()
+
+        async def lifespan_receive() -> dict[str, Any]:
+            if not startup_done.is_set():
+                return {"type": "lifespan.startup"}
+            await shutdown_trigger.wait()
+            return {"type": "lifespan.shutdown"}
+
+        async def lifespan_send(msg: dict[str, Any]) -> None:
+            if msg["type"] == "lifespan.startup.complete":
+                startup_done.set()
+
+        lifespan_task = asyncio.create_task(
+            app_lan({"type": "lifespan", "asgi": {"version": "3.0"}}, lifespan_receive, lifespan_send)
+        )
+        await asyncio.wait_for(startup_done.wait(), timeout=5.0)
+        try:
+            return await _call_asgi(
+                app_lan,
+                headers=[
+                    (b"host", b"10.0.0.5:18081"),
+                    (b"content-type", b"application/json"),
+                    (b"accept", b"application/json, text/event-stream"),
+                    (b"authorization", b"Bearer wildcard-secret"),
+                ],
+                body=init_body,
+            )
+        finally:
+            shutdown_trigger.set()
+            await asyncio.wait_for(lifespan_task, timeout=5.0)
+
+    st_lan, _, lan_body = asyncio.run(_run_with_lifespan())
+    assert st_lan == 200, f"Expected 200 for allowed LAN host, got {st_lan}: {lan_body!r}"
+    assert "result" in json.loads(lan_body.decode("utf-8"))
+
+
+def test_warning4_cli_error_contract_matches_mcp(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli_main(["query", "metrics", "--promql", "up", "--project", "p1"])
+    assert rc == 1
+    assert "cannot be combined" in capsys.readouterr().err

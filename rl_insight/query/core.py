@@ -122,9 +122,9 @@ def _decode_otlp_value(raw: Any) -> Any:
 def _decode_attrs(
     attrs: Any,
     *,
-    max_attr_chars: int = DEFAULT_MAX_ATTR_CHARS,
+    max_attr_chars: int | None = DEFAULT_MAX_ATTR_CHARS,
 ) -> tuple[dict[str, Any], int]:
-    """Decode OTLP attribute list and truncate long string values."""
+    """Decode OTLP attribute list and optionally truncate long string values."""
     out: dict[str, Any] = {}
     truncated_count = 0
     if not isinstance(attrs, list):
@@ -136,20 +136,21 @@ def _decode_attrs(
         if not key:
             continue
         val = _decode_otlp_value(item.get("value"))
-        if isinstance(val, str) and len(val) > max_attr_chars:
-            val = val[:max_attr_chars] + f"...[truncated:{len(val)}chars]"
-            truncated_count += 1
-        elif isinstance(val, list):
-            trimmed_list = []
-            for elem in val:
-                if isinstance(elem, str) and len(elem) > max_attr_chars:
-                    trimmed_list.append(
-                        elem[:max_attr_chars] + f"...[truncated:{len(elem)}chars]"
-                    )
-                    truncated_count += 1
-                else:
-                    trimmed_list.append(elem)
-            val = trimmed_list
+        if max_attr_chars is not None:
+            if isinstance(val, str) and len(val) > max_attr_chars:
+                val = val[:max_attr_chars] + f"...[truncated:{len(val)}chars]"
+                truncated_count += 1
+            elif isinstance(val, list):
+                trimmed_list = []
+                for elem in val:
+                    if isinstance(elem, str) and len(elem) > max_attr_chars:
+                        trimmed_list.append(
+                            elem[:max_attr_chars] + f"...[truncated:{len(elem)}chars]"
+                        )
+                        truncated_count += 1
+                    else:
+                        trimmed_list.append(elem)
+                val = trimmed_list
         out[key] = val
     return out, truncated_count
 
@@ -331,12 +332,18 @@ class QueryClient:
             timeout=timeout,
             max_upstream_bytes=max_upstream_bytes,
         )
-        self.max_response_bytes = max(512, int(max_response_bytes))
+        budget = int(max_response_bytes)
+        if budget <= 0:
+            raise ValueError(f"max_response_bytes must be positive, got {max_response_bytes!r}")
+        self.max_response_bytes = budget
 
     def _resolve_max_bytes(self, override: int | None) -> int:
         if override is None:
             return self.max_response_bytes
-        return max(512, min(int(override), self.max_response_bytes))
+        val = int(override)
+        if val <= 0:
+            raise ValueError(f"max_response_bytes must be positive, got {override!r}")
+        return min(val, self.max_response_bytes)
 
     # ------------------------------------------------------------------ #
     # 1. list_experiments (B1)
@@ -449,8 +456,9 @@ class QueryClient:
                     for span in span_set.get("spans") or []:
                         if not isinstance(span, Mapping):
                             continue
+                        # B1: Preserve full identity fields before deduplication.
                         attrs, _ = _decode_attrs(
-                            span.get("attributes"), max_attr_chars=DEFAULT_MAX_ATTR_CHARS
+                            span.get("attributes"), max_attr_chars=None
                         )
                         proj = str(attrs.get("project", "")).strip()
                         exp = str(attrs.get("experiment_name", "")).strip()
@@ -877,6 +885,7 @@ class QueryClient:
     ) -> dict[str, Any]:
         raw = self.tempo.get_trace(trace_id, timeout=timeout)
         spans_out: list[dict[str, Any]] = []
+        agg_spans: list[dict[str, Any]] = []
         truncation_reasons: list[str] = []
         attr_truncations = 0
         total_spans = 0
@@ -898,6 +907,7 @@ class QueryClient:
                     if not isinstance(sp, Mapping):
                         continue
                     total_spans += 1
+                    raw_attrs, _ = _decode_attrs(sp.get("attributes"), max_attr_chars=None)
                     attrs, sp_trunc = _decode_attrs(
                         sp.get("attributes"), max_attr_chars=max_attr_chars
                     )
@@ -906,24 +916,37 @@ class QueryClient:
                     end_ns = int(sp.get("endTimeUnixNano") or start_ns)
                     duration_ns = max(0, end_ns - start_ns)
                     span_name = str(sp.get("name") or "")
+                    tid_val = str(sp.get("traceId") or trace_id)
+                    sid_val = str(sp.get("spanId") or "")
                     spans_out.append(
                         {
-                            "trace_id": str(sp.get("traceId") or trace_id),
-                            "span_id": str(sp.get("spanId") or ""),
+                            "trace_id": tid_val,
+                            "span_id": sid_val,
                             "parent_span_id": str(sp.get("parentSpanId") or ""),
                             "name": span_name,
                             "start_time_ns": start_ns,
                             "end_time_ns": end_ns,
                             "duration_ms": round(duration_ns / 1_000_000.0, 6),
-                            "is_metric_log": _is_metric_log_span(span_name, attrs, duration_ns),
+                            "is_metric_log": _is_metric_log_span(span_name, raw_attrs, duration_ns),
                             "attributes": attrs,
                             "resource_attributes": resource_attrs,
                         }
                     )
+                    if aggregate_lanes:
+                        agg_spans.append(
+                            {
+                                "trace_id": tid_val,
+                                "span_id": sid_val,
+                                "name": span_name,
+                                "start_time_ns": start_ns,
+                                "end_time_ns": end_ns,
+                                "attributes": raw_attrs,
+                            }
+                        )
 
         lanes: list[dict[str, Any]] | None = None
         if aggregate_lanes:
-            lanes = aggregate_lane_intervals(spans_out)
+            lanes = aggregate_lane_intervals(agg_spans)
 
         if len(spans_out) > max_spans:
             spans_out = spans_out[:max_spans]
@@ -1040,6 +1063,7 @@ class QueryClient:
                 for sp in ss_spans:
                     if not isinstance(sp, Mapping):
                         continue
+                    raw_attrs, _ = _decode_attrs(sp.get("attributes"), max_attr_chars=None)
                     attrs, sp_trunc = _decode_attrs(
                         sp.get("attributes"), max_attr_chars=max_attr_chars
                     )
@@ -1050,18 +1074,29 @@ class QueryClient:
                     if dur_ns == 0 and end_ns > start_ns:
                         dur_ns = end_ns - start_ns
                     sp_name = str(sp.get("name") or trace.get("rootTraceName") or "")
+                    sid_val = str(sp.get("spanID") or sp.get("spanId") or "")
                     sp_obj = {
                         "trace_id": tid,
-                        "span_id": str(sp.get("spanID") or sp.get("spanId") or ""),
+                        "span_id": sid_val,
                         "name": sp_name,
                         "start_time_ns": start_ns,
                         "end_time_ns": end_ns,
                         "duration_ms": round(max(0, dur_ns) / 1_000_000.0, 6),
-                        "is_metric_log": _is_metric_log_span(sp_name, attrs, max(0, dur_ns)),
+                        "is_metric_log": _is_metric_log_span(sp_name, raw_attrs, max(0, dur_ns)),
                         "attributes": attrs,
                     }
                     matched_spans.append(sp_obj)
-                    flat_spans.append(sp_obj)
+                    if aggregate_lanes:
+                        flat_spans.append(
+                            {
+                                "trace_id": tid,
+                                "span_id": sid_val,
+                                "name": sp_name,
+                                "start_time_ns": start_ns,
+                                "end_time_ns": end_ns,
+                                "attributes": raw_attrs,
+                            }
+                        )
 
             traces_out.append(
                 {

@@ -515,3 +515,170 @@ def test_cli_query_experiments_json_and_summary(capsys: pytest.CaptureFixture[st
     finally:
         prom.close()
         tempo.close()
+
+
+# ---------------------------------------------------------------------------
+# Blocker #1 (B1/B3): Full identity preserved before dedup & lane aggregation
+# ---------------------------------------------------------------------------
+def test_blocker1_long_identity_not_truncated_before_dedup_or_lane_aggregation() -> None:
+    prefix = "exp_" + ("x" * 260)
+    exp_a = prefix + "_A"
+    exp_b = prefix + "_B"
+
+    def prom_handler(path: str, params: dict[str, list[str]]):
+        return 200, {"Content-Type": "application/json"}, json.dumps({"status": "success", "data": []}).encode()
+
+    def tempo_handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/search":
+            payload = {
+                "traces": [
+                    {
+                        "traceID": "aaaa000000000001",
+                        "spanSets": [
+                            {
+                                "spans": [
+                                    {
+                                        "spanID": "s1",
+                                        "name": "rollout",
+                                        "startTimeUnixNano": "1000000000",
+                                        "durationNanos": "10000000",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "proj-long"}},
+                                            {"key": "experiment_name", "value": {"stringValue": exp_a}},
+                                            {"key": "lane_id", "value": {"stringValue": "gpu0"}},
+                                        ],
+                                    }
+                                ]
+                            }
+                        ],
+                    },
+                    {
+                        "traceID": "bbbb000000000002",
+                        "spanSets": [
+                            {
+                                "spans": [
+                                    {
+                                        "spanID": "s2",
+                                        "name": "rollout",
+                                        "startTimeUnixNano": "1000000000",
+                                        "durationNanos": "20000000",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "proj-long"}},
+                                            {"key": "experiment_name", "value": {"stringValue": exp_b}},
+                                            {"key": "lane_id", "value": {"stringValue": "gpu0"}},
+                                        ],
+                                    }
+                                ]
+                            }
+                        ],
+                    },
+                ]
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        return 404, {}, b"{}"
+
+    prom = _MockBackendServer(prom_handler)
+    tempo = _MockBackendServer(tempo_handler)
+    try:
+        client = QueryClient(prometheus_url=prom.base_url, tempo_url=tempo.base_url)
+
+        # 1) list_experiments MUST NOT merge exp_a and exp_b
+        res_exps = client.list_experiments()
+        returned_names = {e["experiment_name"] for e in res_exps["experiments"]}
+        assert returned_names == {exp_a, exp_b}
+
+        # 2) query_traces with aggregate_lanes MUST NOT collide lanes for exp_a and exp_b
+        res_traces = client.query_traces(aggregate_lanes=True)
+        lane_exps = {lane["experiment_name"]: lane for lane in res_traces["lanes"]}
+        assert set(lane_exps.keys()) == {exp_a, exp_b}
+        assert lane_exps[exp_a]["total_ms"] == 10.0
+        assert lane_exps[exp_b]["total_ms"] == 20.0
+        # Display attributes on spans are still truncated to max_attr_chars
+        displayed_attr = res_traces["traces"][0]["spans"][0]["attributes"]["experiment_name"]
+        assert "...[truncated:" in displayed_attr
+    finally:
+        prom.close()
+        tempo.close()
+
+
+# ---------------------------------------------------------------------------
+# Blocker #2 (B4): Strict byte budget without silent inflation (incl. CLI \n)
+# ---------------------------------------------------------------------------
+def test_blocker2_strict_budget_rejects_tiny_budget_and_enforces_cli_newline(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1) Core & budget helper reject tiny budgets (64 bytes) instead of inflating to 512/256
+    with pytest.raises(ValueError, match="too small"):
+        enforce_json_budget(
+            {"experiments": [{"project": "p", "experiment_name": "x" * 100}]},
+            list_key="experiments",
+            max_bytes=64,
+        )
+
+    with pytest.raises(ValueError, match="positive"):
+        QueryClient(max_response_bytes=0)
+
+    def prom_handler(path: str, params: dict[str, list[str]]):
+        return (
+            200,
+            {"Content-Type": "application/json"},
+            json.dumps(
+                {
+                    "status": "success",
+                    "data": [{"project": "p1", "experiment_name": f"exp-{i}"} for i in range(20)],
+                }
+            ).encode(),
+        )
+
+    def tempo_handler(path: str, params: dict[str, list[str]]):
+        return 200, {"Content-Type": "application/json"}, json.dumps({"traces": []}).encode()
+
+    prom = _MockBackendServer(prom_handler)
+    tempo = _MockBackendServer(tempo_handler)
+    try:
+        client = QueryClient(prometheus_url=prom.base_url, tempo_url=tempo.base_url)
+        with pytest.raises(ValueError, match="too small"):
+            client.list_experiments(max_response_bytes=64)
+
+        # 2) CLI rejects tiny budget (64 bytes) with non-zero exit code
+        rc_tiny = cli_main(
+            [
+                "query",
+                "experiments",
+                "--prom-url",
+                prom.base_url,
+                "--tempo-url",
+                tempo.base_url,
+                "--format",
+                "json",
+                "--max-response-bytes",
+                "64",
+            ]
+        )
+        assert rc_tiny == 1
+        assert "too small" in capsys.readouterr().err
+
+        # 3) CLI JSON and summary outputs strictly fit <= max_response_bytes including trailing '\n'
+        for fmt in ("json", "summary"):
+            budget = 256
+            rc_ok = cli_main(
+                [
+                    "query",
+                    "experiments",
+                    "--prom-url",
+                    prom.base_url,
+                    "--tempo-url",
+                    tempo.base_url,
+                    "--format",
+                    fmt,
+                    "--max-response-bytes",
+                    str(budget),
+                ]
+            )
+            assert rc_ok == 0
+            out = capsys.readouterr().out
+            assert out.endswith("\n")
+            assert len(out.encode("utf-8")) <= budget
+    finally:
+        prom.close()
+        tempo.close()
