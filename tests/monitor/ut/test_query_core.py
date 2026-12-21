@@ -682,3 +682,110 @@ def test_blocker2_strict_budget_rejects_tiny_budget_and_enforces_cli_newline(
     finally:
         prom.close()
         tempo.close()
+
+
+# ---------------------------------------------------------------------------
+# Tempo 2.6.1 TraceQL | select(...) projection optimization
+# ---------------------------------------------------------------------------
+def test_tempo_traceql_select_projection_and_custom_preservation() -> None:
+    seen_queries: list[str] = []
+
+    def tempo_handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/search":
+            q = params.get("q", [""])[0]
+            seen_queries.append(q)
+            payload = {
+                "traces": [
+                    {
+                        "traceID": "fedcba9876543210",
+                        "spanSets": [
+                            {
+                                "matched": 2,
+                                "spans": [
+                                    {
+                                        "spanID": "s_metric_zero",
+                                        "name": "custom_event",
+                                        "startTimeUnixNano": "2000000000",
+                                        "durationNanos": "0",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "proj-x"}},
+                                            {"key": "experiment_name", "value": {"stringValue": "exp-x"}},
+                                            {"key": "metric.name", "value": {"stringValue": "reward/mean"}},
+                                            {"key": "lane_id", "value": {"stringValue": "npu-lane-0"}},
+                                        ],
+                                    },
+                                    {
+                                        "spanID": "s_compute",
+                                        "name": "step_exec",
+                                        "startTimeUnixNano": "2000000000",
+                                        "durationNanos": "25000000",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "proj-x"}},
+                                            {"key": "experiment_name", "value": {"stringValue": "exp-x"}},
+                                            {"key": "lane_id", "value": {"stringValue": "npu-lane-0"}},
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        return 404, {}, b"{}"
+
+    tempo = _MockBackendServer(tempo_handler)
+    try:
+        client = QueryClient(tempo_url=tempo.base_url)
+
+        # 1) Default search appends | select(...) with required span attributes
+        res_default = client.query_traces()
+        q_default = seen_queries[-1]
+        assert q_default.startswith("{} | select(")
+        for field in (
+            "span.project",
+            "span.experiment_name",
+            "span.lane_id",
+            'span."monitor.lane_id"',
+            'span."monitor.trace_segment"',
+            'span."metric.name"',
+            "span.metric_name",
+        ):
+            assert field in q_default
+        assert res_default["traceql"] == q_default
+
+        # 2) aggregate_lanes=True appends | select(...), aggregates by real lane_id,
+        #    and recognizes zero-duration metric_log events via metric.name
+        res_lanes = client.query_traces(
+            project="proj-x",
+            start=0,
+            end=10,
+            aggregate_lanes=True,
+        )
+        q_lanes = seen_queries[-1]
+        assert 'span.project = "proj-x"' in q_lanes
+        assert "| select(" in q_lanes
+        spans = res_lanes["traces"][0]["spans"]
+        by_id = {sp["span_id"]: sp for sp in spans}
+        assert by_id["s_metric_zero"]["is_metric_log"] is True
+        assert by_id["s_compute"]["is_metric_log"] is False
+        assert len(res_lanes["lanes"]) == 1
+        assert res_lanes["lanes"][0]["lane_id"] == "npu-lane-0"
+        assert res_lanes["lanes"][0]["count"] == 1
+        assert res_lanes["lanes"][0]["total_ms"] == 25.0
+
+        # 3) Custom traceql WITHOUT select(...) gets | select(...) appended
+        client.query_traces(traceql='{ span.project = "proj-x" }')
+        q_custom_plain = seen_queries[-1]
+        assert q_custom_plain.startswith('{ span.project = "proj-x" } | select(')
+        assert q_custom_plain.count("| select(") == 1
+
+        # 4) Custom traceql ALREADY containing | select(...) is preserved verbatim
+        custom_with_select = '{ span.project = "proj-x" } | select(span.lane_id, span."metric.name")'
+        res_custom = client.query_traces(traceql=custom_with_select)
+        q_custom_select = seen_queries[-1]
+        assert q_custom_select == custom_with_select
+        assert q_custom_select.lower().count("select(") == 1
+        assert res_custom["traceql"] == custom_with_select
+    finally:
+        tempo.close()

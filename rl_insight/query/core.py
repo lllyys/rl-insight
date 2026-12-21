@@ -46,6 +46,27 @@ HARD_MAX_ATTR_CHARS = 4096
 _BARE_METRIC_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$", re.IGNORECASE)
 _DURATION_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+_TRACEQL_SELECT_RE = re.compile(r"\|\s*select\s*\(", re.IGNORECASE)
+_TRACE_SEARCH_SELECT_FIELDS: tuple[str, ...] = (
+    "span.project",
+    "span.experiment_name",
+    "span.lane_id",
+    'span."monitor.lane_id"',
+    'span."monitor.trace_segment"',
+    'span."metric.name"',
+    "span.metric_name",
+)
+_TRACE_SEARCH_SELECT_CLAUSE = f"| select({', '.join(_TRACE_SEARCH_SELECT_FIELDS)})"
+
+
+def _append_traceql_select(query: str) -> str:
+    """Append default span attribute projection unless ``query`` already has ``| select(...)``."""
+    stripped = query.strip()
+    if not stripped:
+        return f"{{}} {_TRACE_SEARCH_SELECT_CLAUSE}"
+    if _TRACEQL_SELECT_RE.search(stripped):
+        return stripped
+    return f"{stripped} {_TRACE_SEARCH_SELECT_CLAUSE}"
 
 
 def _quote_promql(value: str) -> str:
@@ -1017,6 +1038,8 @@ class QueryClient:
             if service_name:
                 preds.append(f'resource.service.name = "{_quote_traceql(service_name)}"')
             eff_traceql = "{ " + " && ".join(preds) + " }" if preds else "{}"
+
+        eff_traceql = _append_traceql_select(eff_traceql)
 
         now = _time.time()
         end_ts: float | None = None
