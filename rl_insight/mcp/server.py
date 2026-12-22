@@ -38,7 +38,7 @@ def _extract_host_only(header_value: str) -> str:
     if val.startswith("["):
         end = val.find("]")
         return val[1:end] if end != -1 else val
-    return val.split(":", 1)[0] if ":" in val else val
+    return val.split(":", 1)[0]
 
 
 class _SecurityASGIMiddleware:
@@ -77,10 +77,7 @@ class _SecurityASGIMiddleware:
 
     async def _send_json_error(self, send: Any, status: int, message: str) -> None:
         body = json.dumps({"error": message}).encode("utf-8")
-        headers = [
-            (b"content-type", b"application/json"),
-            (b"content-length", str(len(body)).encode("ascii")),
-        ]
+        headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode("ascii"))]
         if status == 401:
             headers.append((b"www-authenticate", b"Bearer"))
         await send({"type": "http.response.start", "status": status, "headers": headers})
@@ -90,25 +87,21 @@ class _SecurityASGIMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-
         headers_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in (scope.get("headers") or [])}
         host_hdr = headers_map.get("host", "")
         if not self._is_host_allowed(host_hdr):
             await self._send_json_error(send, 403, f"Forbidden Host header: {host_hdr!r}")
             return
-
         origin_hdr = headers_map.get("origin")
         if origin_hdr is not None and not self._is_origin_allowed(origin_hdr):
             await self._send_json_error(send, 403, f"Forbidden Origin header: {origin_hdr!r}")
             return
-
         if self.auth_token:
             auth_hdr = headers_map.get("authorization", "")
             provided = auth_hdr[7:] if auth_hdr.startswith("Bearer ") else ""
             if not provided or not hmac.compare_digest(provided, self.auth_token):
                 await self._send_json_error(send, 401, "Unauthorized: invalid or missing Bearer token")
                 return
-
         await self.app(scope, receive, send)
 
 
@@ -135,6 +128,10 @@ def _create_mcp_server(
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
+    def _call(method: str, bound_locals: dict[str, Any]) -> str:
+        kwargs = {k: v for k, v in bound_locals.items() if k not in {"client", "_call"}}
+        return _dump_compact_json(getattr(client, method)(**kwargs))
+
     @mcp.tool(
         name="list_experiments",
         description="Discover distinct (project, experiment_name) pairs from Prometheus and Tempo (read-only).",
@@ -144,7 +141,7 @@ def _create_mcp_server(
         lookback_hours: float = 168.0, start: float | str | None = None, end: float | str | None = None,
         limit: int = 100, timeout: float | None = None, max_response_bytes: int | None = None,
     ) -> str:
-        return _dump_compact_json(client.list_experiments(**{k: v for k, v in locals().items() if k != "client"}))
+        return _call("list_experiments", locals())
 
     @mcp.tool(
         name="query_metrics",
@@ -158,7 +155,7 @@ def _create_mcp_server(
         max_points: int = 120, max_series: int = 20, max_window_seconds: float = 7 * 24 * 3600,
         limit: int = 100, timeout: float | None = None, max_response_bytes: int | None = None,
     ) -> str:
-        return _dump_compact_json(client.query_metrics(**{k: v for k, v in locals().items() if k != "client"}))
+        return _call("query_metrics", locals())
 
     @mcp.tool(
         name="query_traces",
@@ -173,22 +170,16 @@ def _create_mcp_server(
         max_spans: int = 50, max_attr_chars: int = 256, timeout: float | None = None,
         max_response_bytes: int | None = None,
     ) -> str:
-        return _dump_compact_json(client.query_traces(**{k: v for k, v in locals().items() if k != "client"}))
+        return _call("query_traces", locals())
 
     return mcp
 
 
 def create_http_app(
-    *,
-    prometheus_url: str = "http://127.0.0.1:9090",
-    tempo_url: str = "http://127.0.0.1:3200",
-    host: str = DEFAULT_MCP_HOST,
-    path: str = DEFAULT_MCP_PATH,
-    auth_token: str | None = None,
-    allowed_hosts: Iterable[str] | None = None,
-    allowed_origins: Iterable[str] | None = None,
-    timeout: float = 15.0,
-    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    *, prometheus_url: str = "http://127.0.0.1:9090", tempo_url: str = "http://127.0.0.1:3200",
+    host: str = DEFAULT_MCP_HOST, path: str = DEFAULT_MCP_PATH, auth_token: str | None = None,
+    allowed_hosts: Iterable[str] | None = None, allowed_origins: Iterable[str] | None = None,
+    timeout: float = 15.0, max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> Any:
     """Build the secured streamable-http ASGI app for RL-Insight MCP."""
     validate_bind_security(host=host, auth_token=auth_token)
@@ -204,26 +195,9 @@ def create_http_app(
     )
 
 
-def serve_http(
-    *,
-    prometheus_url: str = "http://127.0.0.1:9090",
-    tempo_url: str = "http://127.0.0.1:3200",
-    host: str = DEFAULT_MCP_HOST,
-    port: int = DEFAULT_MCP_PORT,
-    path: str = DEFAULT_MCP_PATH,
-    auth_token: str | None = None,
-    allowed_hosts: Iterable[str] | None = None,
-    allowed_origins: Iterable[str] | None = None,
-    timeout: float = 15.0,
-    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
-) -> int:
+def serve_http(*, host: str = DEFAULT_MCP_HOST, port: int = DEFAULT_MCP_PORT, **kwargs: Any) -> int:
     """Run the streamable-http MCP server via uvicorn."""
     import uvicorn
 
-    app = create_http_app(
-        prometheus_url=prometheus_url, tempo_url=tempo_url, host=host, path=path,
-        auth_token=auth_token, allowed_hosts=allowed_hosts, allowed_origins=allowed_origins,
-        timeout=timeout, max_response_bytes=max_response_bytes,
-    )
-    uvicorn.run(app, host=host, port=int(port), log_level="info")
+    uvicorn.run(create_http_app(host=host, **kwargs), host=host, port=int(port), log_level="info")
     return 0

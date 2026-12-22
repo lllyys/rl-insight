@@ -226,79 +226,56 @@ def _resolve_backend_urls(args: argparse.Namespace) -> tuple[str, str]:
     )
 
 
+def _add_args(parser: argparse.ArgumentParser, specs: tuple[tuple[str, dict], ...]) -> None:
+    for flag, kwargs in specs:
+        parser.add_argument(flag, **kwargs)
+
+
 def _add_query_common_args(parser: argparse.ArgumentParser) -> None:
     _add_common_config_args(parser)
-    parser.add_argument("--prom-url", default=None, help="Prometheus base URL (default: http://127.0.0.1:9090).")
-    parser.add_argument("--tempo-url", default=None, help="Tempo base URL (default: http://127.0.0.1:3200).")
-    parser.add_argument("--timeout", type=float, default=15.0, help="HTTP request timeout in seconds.")
-    parser.add_argument(
-        "--max-response-bytes", type=int, default=32768,
-        help="Maximum UTF-8 JSON response size in bytes (hard cap: 32768).",
-    )
+    _add_args(parser, (
+        ("--prom-url", {"default": None, "help": "Prometheus base URL (default: http://127.0.0.1:9090)."}),
+        ("--tempo-url", {"default": None, "help": "Tempo base URL (default: http://127.0.0.1:3200)."}),
+        ("--timeout", {"type": float, "default": 15.0, "help": "HTTP request timeout in seconds."}),
+        ("--max-response-bytes", {"type": int, "default": 32768, "help": "Maximum UTF-8 JSON response size in bytes (hard cap: 32768)."}),
+    ))
 
 
 def _add_query_parser(subparsers: argparse._SubParsersAction) -> None:
     query = subparsers.add_parser("query", help="Read-only JSON query CLI for Prometheus and Tempo.")
     q_sub = query.add_subparsers(dest="query_command", required=True)
-
-    exp = q_sub.add_parser("experiments", help="List distinct (project, experiment_name) pairs.")
-    _add_query_common_args(exp)
-    exp.add_argument("--project", default=None)
-    exp.add_argument("--experiment-name", default=None)
-    exp.add_argument("--lookback-hours", type=float, default=168.0)
-    exp.add_argument("--start", default=None)
-    exp.add_argument("--end", default=None)
-    exp.add_argument("--limit", type=int, default=100)
-    exp.set_defaults(func=lambda a: _run_query(a, "list_experiments", (
-        "project", "experiment_name", "lookback_hours", "start", "end", "limit", "timeout",
-    )))
-
-    met = q_sub.add_parser("metrics", help="Query Prometheus metrics (metric / promql / discover_pattern).")
-    _add_query_common_args(met)
-    met.add_argument("--metric", default=None)
-    met.add_argument("--promql", default=None)
-    met.add_argument("--discover-pattern", default=None)
-    met.add_argument("--project", default=None)
-    met.add_argument("--experiment-name", default=None)
-    met.add_argument("--mode", default=None, choices=["instant", "range"])
-    met.add_argument("--time", default=None)
-    met.add_argument("--start", default=None)
-    met.add_argument("--end", default=None)
-    met.add_argument("--lookback-seconds", type=float, default=None)
-    met.add_argument("--step", default=None)
-    met.add_argument("--max-points", type=int, default=120)
-    met.add_argument("--max-series", type=int, default=20)
-    met.add_argument("--max-window-seconds", type=float, default=7 * 24 * 3600)
-    met.add_argument("--limit", type=int, default=100)
-    met.set_defaults(func=lambda a: _run_query(a, "query_metrics", (
-        "metric", "promql", "discover_pattern", "project", "experiment_name", "mode", "time",
-        "start", "end", "lookback_seconds", "step", "max_points", "max_series",
-        "max_window_seconds", "limit", "timeout",
-    )))
-
-    tr = q_sub.add_parser("traces", help="Search Tempo traces or fetch a trace by trace_id.")
-    _add_query_common_args(tr)
-    tr.add_argument("--trace-id", default=None)
-    tr.add_argument("--traceql", default=None)
-    tr.add_argument("--project", default=None)
-    tr.add_argument("--experiment-name", default=None)
-    tr.add_argument("--span-name", default=None)
-    tr.add_argument("--trace-segment", default=None)
-    tr.add_argument("--global-step", type=int, default=None)
-    tr.add_argument("--metric-name", default=None)
-    tr.add_argument("--service-name", default=None)
-    tr.add_argument("--start", default=None)
-    tr.add_argument("--end", default=None)
-    tr.add_argument("--lookback-seconds", type=float, default=None)
-    tr.add_argument("--limit", type=int, default=20)
-    tr.add_argument("--spss", type=int, default=3)
-    tr.add_argument("--max-spans", type=int, default=50)
-    tr.add_argument("--max-attr-chars", type=int, default=256)
-    tr.set_defaults(func=lambda a: _run_query(a, "query_traces", (
-        "trace_id", "traceql", "project", "experiment_name", "span_name", "trace_segment",
-        "global_step", "metric_name", "service_name", "start", "end", "lookback_seconds",
-        "limit", "spss", "max_spans", "max_attr_chars", "timeout",
-    )))
+    subcommands = (
+        ("experiments", "List distinct (project, experiment_name) pairs.", "list_experiments", (
+            ("--project", {"default": None}), ("--experiment-name", {"default": None}),
+            ("--lookback-hours", {"type": float, "default": 168.0}), ("--start", {"default": None}),
+            ("--end", {"default": None}), ("--limit", {"type": int, "default": 100}),
+        )),
+        ("metrics", "Query Prometheus metrics (metric / promql / discover_pattern).", "query_metrics", (
+            ("--metric", {"default": None}), ("--promql", {"default": None}),
+            ("--discover-pattern", {"default": None}), ("--project", {"default": None}),
+            ("--experiment-name", {"default": None}), ("--mode", {"default": None, "choices": ["instant", "range"]}),
+            ("--time", {"default": None}), ("--start", {"default": None}), ("--end", {"default": None}),
+            ("--lookback-seconds", {"type": float, "default": None}), ("--step", {"default": None}),
+            ("--max-points", {"type": int, "default": 120}), ("--max-series", {"type": int, "default": 20}),
+            ("--max-window-seconds", {"type": float, "default": 7 * 24 * 3600}), ("--limit", {"type": int, "default": 100}),
+        )),
+        ("traces", "Search Tempo traces or fetch a trace by trace_id.", "query_traces", (
+            ("--trace-id", {"default": None}), ("--traceql", {"default": None}), ("--project", {"default": None}),
+            ("--experiment-name", {"default": None}), ("--span-name", {"default": None}),
+            ("--trace-segment", {"default": None}), ("--global-step", {"type": int, "default": None}),
+            ("--metric-name", {"default": None}), ("--service-name", {"default": None}),
+            ("--start", {"default": None}), ("--end", {"default": None}),
+            ("--lookback-seconds", {"type": float, "default": None}), ("--limit", {"type": int, "default": 20}),
+            ("--spss", {"type": int, "default": 3}), ("--max-spans", {"type": int, "default": 50}),
+            ("--max-attr-chars", {"type": int, "default": 256}),
+        )),
+    )
+    for name, help_text, method_name, specs in subcommands:
+        sub = q_sub.add_parser(name, help=help_text)
+        _add_query_common_args(sub)
+        _add_args(sub, specs)
+        fields = tuple(flag.lstrip("-").replace("-", "_") for flag, _ in specs) + ("timeout",)
+        sub.set_defaults(func=lambda a, m=method_name, f=fields: _run_query(a, m, f))
 
 
 def _run_query(args: argparse.Namespace, method_name: str, fields: tuple[str, ...]) -> int:
