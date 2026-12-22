@@ -23,8 +23,9 @@ from typing import Any
 
 import pytest
 
+import rl_insight.mcp as rl_insight_mcp
 from rl_insight.cli import main as cli_main
-from rl_insight.mcp.server import create_http_app, create_mcp_server, validate_bind_security
+from rl_insight.mcp.server import _create_mcp_server, create_http_app, validate_bind_security
 from rl_insight.query import DEFAULT_MAX_RESPONSE_BYTES, QueryClient
 
 
@@ -142,7 +143,7 @@ def test_gate7_unauthorized_http_returns_401_and_validates_host_origin() -> None
 
 
 def test_mcp_tools_schema_no_backend_url_overrides_or_aggregate_lanes() -> None:
-    mcp = create_mcp_server(QueryClient())
+    mcp = _create_mcp_server(QueryClient())
     tools = asyncio.run(mcp.list_tools())
     assert {t.name for t in tools} == {"list_experiments", "query_metrics", "query_traces"}
     for tool in tools:
@@ -539,3 +540,60 @@ def test_cli_error_contract_matches_mcp(capsys: pytest.CaptureFixture[str]) -> N
     rc = cli_main(["query", "metrics", "--promql", "up", "--project", "p1"])
     assert rc == 1
     assert "cannot be combined" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Review regression: B1 (32 KiB wire cap for UTF-8 JSON) & B2 (no raw factory export)
+# ---------------------------------------------------------------------------
+def test_b2_public_api_does_not_export_raw_create_mcp_server() -> None:
+    assert not hasattr(rl_insight_mcp, "create_mcp_server")
+    assert "create_mcp_server" not in rl_insight_mcp.__all__
+
+
+def test_b1_mcp_tool_text_enforces_32kib_hard_cap_with_chinese_records() -> None:
+    chinese_series = [
+        {"project": f"强化学习项目-{i:03d}", "experiment_name": f"中文实验记录-超长名称测试-{i:03d}-对照组"}
+        for i in range(400)
+    ]
+
+    class _ChineseMockHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/v1/series":
+                body = json.dumps({"status": "success", "data": chinese_series}, ensure_ascii=False).encode("utf-8")
+            elif parsed.path == "/api/search":
+                body = json.dumps({"traces": []}).encode("utf-8")
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ChineseMockHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(httpd.server_address[1])
+        client = QueryClient(
+            prometheus_url=f"http://127.0.0.1:{port}",
+            tempo_url=f"http://127.0.0.1:{port}",
+        )
+        mcp = _create_mcp_server(client)
+        result = asyncio.run(mcp.call_tool("list_experiments", {"limit": 400}))
+        content = result[0] if isinstance(result, tuple) else result
+        text = content[0].text
+        assert len(text.encode("utf-8")) <= DEFAULT_MAX_RESPONSE_BYTES
+        parsed = json.loads(text)
+        assert parsed["truncated"] is True
+        assert parsed["returned_experiments"] < 400
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)

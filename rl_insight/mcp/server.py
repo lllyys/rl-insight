@@ -112,7 +112,12 @@ class _SecurityASGIMiddleware:
         await self.app(scope, receive, send)
 
 
-def create_mcp_server(
+def _dump_compact_json(payload: dict[str, Any]) -> str:
+    """Serialize payload as compact UTF-8 JSON so FastMCP does not re-indent past 32 KiB."""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _create_mcp_server(
     client: QueryClient, *, host: str = DEFAULT_MCP_HOST, path: str = DEFAULT_MCP_PATH
 ) -> Any:
     """Create a FastMCP (mcp v1) server delegating all tool calls to *client*."""
@@ -138,8 +143,8 @@ def create_mcp_server(
         project: str | None = None, experiment_name: str | None = None,
         lookback_hours: float = 168.0, start: float | str | None = None, end: float | str | None = None,
         limit: int = 100, timeout: float | None = None, max_response_bytes: int | None = None,
-    ) -> dict[str, Any]:
-        return client.list_experiments(**{k: v for k, v in locals().items() if k != "client"})
+    ) -> str:
+        return _dump_compact_json(client.list_experiments(**{k: v for k, v in locals().items() if k != "client"}))
 
     @mcp.tool(
         name="query_metrics",
@@ -152,8 +157,8 @@ def create_mcp_server(
         lookback_seconds: float | None = None, step: float | str | None = None,
         max_points: int = 120, max_series: int = 20, max_window_seconds: float = 7 * 24 * 3600,
         limit: int = 100, timeout: float | None = None, max_response_bytes: int | None = None,
-    ) -> dict[str, Any]:
-        return client.query_metrics(**{k: v for k, v in locals().items() if k != "client"})
+    ) -> str:
+        return _dump_compact_json(client.query_metrics(**{k: v for k, v in locals().items() if k != "client"}))
 
     @mcp.tool(
         name="query_traces",
@@ -167,8 +172,8 @@ def create_mcp_server(
         lookback_seconds: float | None = None, limit: int = 20, spss: int = 3,
         max_spans: int = 50, max_attr_chars: int = 256, timeout: float | None = None,
         max_response_bytes: int | None = None,
-    ) -> dict[str, Any]:
-        return client.query_traces(**{k: v for k, v in locals().items() if k != "client"})
+    ) -> str:
+        return _dump_compact_json(client.query_traces(**{k: v for k, v in locals().items() if k != "client"}))
 
     return mcp
 
@@ -191,7 +196,7 @@ def create_http_app(
         prometheus_url=prometheus_url, tempo_url=tempo_url,
         timeout=timeout, max_response_bytes=max_response_bytes,
     )
-    mcp = create_mcp_server(client, host=host, path=path)
+    mcp = _create_mcp_server(client, host=host, path=path)
     return _SecurityASGIMiddleware(
         mcp.streamable_http_app(),
         bind_host=host, auth_token=auth_token,
