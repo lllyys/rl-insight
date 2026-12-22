@@ -195,9 +195,26 @@ def create_http_app(
     )
 
 
-def serve_http(*, host: str = DEFAULT_MCP_HOST, port: int = DEFAULT_MCP_PORT, **kwargs: Any) -> int:
+def serve_http(
+    *,
+    prometheus_url: str = "http://127.0.0.1:9090",
+    tempo_url: str = "http://127.0.0.1:3200",
+    host: str = DEFAULT_MCP_HOST,
+    port: int = DEFAULT_MCP_PORT,
+    path: str = DEFAULT_MCP_PATH,
+    auth_token: str | None = None,
+    allowed_hosts: Iterable[str] | None = None,
+    allowed_origins: Iterable[str] | None = None,
+    timeout: float = 15.0,
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+) -> int:
     """Run the streamable-http MCP server via uvicorn."""
     import uvicorn
 
-    uvicorn.run(create_http_app(host=host, **kwargs), host=host, port=int(port), log_level="info")
+    app = create_http_app(
+        prometheus_url=prometheus_url, tempo_url=tempo_url, host=host, path=path,
+        auth_token=auth_token, allowed_hosts=allowed_hosts, allowed_origins=allowed_origins,
+        timeout=timeout, max_response_bytes=max_response_bytes,
+    )
+    uvicorn.run(app, host=host, port=int(port), log_level="info")
     return 0

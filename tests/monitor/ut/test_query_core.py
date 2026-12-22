@@ -475,3 +475,52 @@ def test_b1_small_max_upstream_bytes_not_clamped_to_1024() -> None:
             client.prometheus.query("up")
         with pytest.raises(ReadOnlyBackendError, match="body exceeded hard cap of 1 bytes"):
             client.prometheus.series(["up"])
+
+
+def test_review_trace_search_dedup_detail_duration_and_malformed_spansets() -> None:
+    def tempo_handler(path: str, _params: dict[str, list[str]]):
+        if path == "/api/search":
+            sp_a = {**_search_span("dup_sid", name="step"), "traceId": "inner_same"}
+            sp_b = {**_search_span("dup_sid", name="step"), "traceId": "inner_same"}
+            trace_a = _search_trace("outer_trace_a", [sp_a])
+            trace_b = {
+                "traceID": "outer_trace_b", "rootServiceName": "svc", "rootTraceName": "root",
+                "startTimeUnixNano": "1000000000", "durationMs": 10,
+                "spanSets": 1, "spanSet": {"spans": [sp_b], "matched": 1},
+            }
+            return _json_resp({"traces": [trace_a, trace_b]})
+        if path == "/api/traces/deadbeef00000001":
+            return _json_resp(
+                {
+                    "batches": [
+                        {
+                            "resource": {"attributes": []},
+                            "scopeSpans": [
+                                {
+                                    "spans": [
+                                        {
+                                            "traceId": "deadbeef00000001", "spanId": "s0", "name": "ev",
+                                            "startTimeUnixNano": "2000000000", "endTimeUnixNano": "2000000000",
+                                            "durationNanos": "9000000",
+                                            "attributes": [{"key": "metric.name", "value": {"stringValue": "loss"}}],
+                                        }
+                                    ]
+                                }
+                            ],
+                        }
+                    ]
+                }
+            )
+        return 404, {}, b"{}"
+
+    with _MockBackendServer(tempo_handler) as tempo:
+        client = QueryClient(tempo_url=tempo.base_url)
+        search_res = client.query_traces()
+        assert len(search_res["traces"]) == 2
+        assert [len(t["spans"]) for t in search_res["traces"]] == [1, 1]
+        assert [t["spans"][0]["trace_id"] for t in search_res["traces"]] == ["outer_trace_a", "outer_trace_b"]
+
+        detail_res = client.query_traces(trace_id="deadbeef00000001")
+        assert len(detail_res["spans"]) == 1
+        assert detail_res["spans"][0]["duration_ms"] == 0.0
+        assert detail_res["spans"][0]["is_metric_log"] is True

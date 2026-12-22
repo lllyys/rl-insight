@@ -169,7 +169,8 @@ def _downsample(values: list[Any], max_points: int) -> list[Any]:
 
 def _extract_span_sets(trace_summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Support both Tempo 2.6.1 ``spanSets`` (plural) and legacy ``spanSet`` (singular)."""
-    sets = [s for s in (trace_summary.get("spanSets") or []) if isinstance(s, Mapping)]
+    raw_sets = trace_summary.get("spanSets")
+    sets = [s for s in raw_sets if isinstance(s, Mapping)] if isinstance(raw_sets, list) else []
     if isinstance(trace_summary.get("spanSet"), Mapping):
         sets.append(trace_summary["spanSet"])
     return sets
@@ -199,7 +200,8 @@ def _build_span_record(
     max_attr_chars: int, default_name: str = "", resource_attrs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, int]:
     """Deduplicate a Tempo span, decode attributes, compute timing, and build its output dict."""
-    sp_tid = str(sp.get("traceId") or sp.get("traceID") or trace_id)
+    is_detail = resource_attrs is not None
+    sp_tid = str(sp.get("traceId") or trace_id) if is_detail else trace_id
     sp_sid = str(sp.get("spanID") or sp.get("spanId") or "")
     if sp_sid:
         span_key = (sp_tid, sp_sid)
@@ -207,11 +209,16 @@ def _build_span_record(
             return None, 0
         seen_spans.add(span_key)
     attrs, sp_trunc = _decode_attrs(sp.get("attributes"), max_attr_chars=max_attr_chars)
-    start_ns, dur_ns = int(sp.get("startTimeUnixNano") or 0), int(sp.get("durationNanos") or 0)
-    end_ns = int(sp.get("endTimeUnixNano") or (start_ns + dur_ns))
-    if dur_ns == 0 and end_ns > start_ns:
-        dur_ns = end_ns - start_ns
-    dur_ns = max(0, dur_ns)
+    start_ns = int(sp.get("startTimeUnixNano") or 0)
+    if is_detail:
+        end_ns = int(sp.get("endTimeUnixNano") or start_ns)
+        dur_ns = max(0, end_ns - start_ns)
+    else:
+        dur_ns = int(sp.get("durationNanos") or 0)
+        end_ns = int(sp.get("endTimeUnixNano") or (start_ns + dur_ns))
+        if dur_ns == 0 and end_ns > start_ns:
+            dur_ns = end_ns - start_ns
+        dur_ns = max(0, dur_ns)
     sp_name = str(sp.get("name") or default_name)
     record: dict[str, Any] = {
         "trace_id": sp_tid, "span_id": sp_sid, "name": sp_name,
@@ -220,7 +227,7 @@ def _build_span_record(
         "is_metric_log": _is_metric_log_span(sp_name, attrs, dur_ns),
         "attributes": attrs,
     }
-    if resource_attrs is not None:
+    if is_detail:
         record["parent_span_id"] = str(sp.get("parentSpanId") or "")
         record["resource_attributes"] = resource_attrs
     return record, sp_trunc
