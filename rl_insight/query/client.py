@@ -20,13 +20,11 @@ MAX_UPSTREAM_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap
 _READ_CHUNK_BYTES = 64 * 1024
 
 _HEX_TRACE_ID_RE = re.compile(r"^[0-9a-fA-F]{16,32}$")
-_PROM_LABEL_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 # Strictly 5 read-only endpoint families across Prometheus & Tempo:
-#   Prometheus: /api/v1/series, /api/v1/query, /api/v1/query_range, /api/v1/label/<name>/values
+#   Prometheus: /api/v1/series, /api/v1/query, /api/v1/query_range
 #   Tempo:      /api/search, /api/traces/<trace_id>
 _ALLOWED_PROM_PATHS = frozenset({"/api/v1/series", "/api/v1/query", "/api/v1/query_range"})
-_ALLOWED_PROM_LABEL_VALUES_RE = re.compile(r"^/api/v1/label/[a-zA-Z_][a-zA-Z0-9_]*/values$")
 _ALLOWED_TEMPO_PATHS = frozenset({"/api/search"})
 _ALLOWED_TEMPO_TRACE_RE = re.compile(r"^/api/traces/[0-9a-fA-F]{16,32}$")
 
@@ -127,7 +125,12 @@ class _ReadOnlyHTTPClient:
         self.name = self._backend_name
         self.base_url = validate_base_url(base_url, self.name)
         self.timeout = max(0.5, min(float(timeout), 120.0))
-        self.max_upstream_bytes = max(1024, int(max_upstream_bytes))
+        upstream_cap = int(max_upstream_bytes)
+        if upstream_cap <= 0 or upstream_cap > MAX_UPSTREAM_RESPONSE_BYTES:
+            raise ValueError(
+                f"max_upstream_bytes must be between 1 and {MAX_UPSTREAM_RESPONSE_BYTES}, got {max_upstream_bytes!r}"
+            )
+        self.max_upstream_bytes = max(1024, upstream_cap)
         handlers: list[Any] = [_NoRedirectHandler()]
         if is_loopback_host(urllib.parse.urlparse(self.base_url).hostname):
             handlers.append(urllib.request.ProxyHandler({}))
@@ -196,7 +199,7 @@ class PrometheusReadOnlyClient(_ReadOnlyHTTPClient):
     _backend_name = "prometheus"
 
     def _is_path_allowed(self, path: str) -> bool:
-        return path in _ALLOWED_PROM_PATHS or bool(_ALLOWED_PROM_LABEL_VALUES_RE.match(path))
+        return path in _ALLOWED_PROM_PATHS
 
     def _unwrap(self, payload: dict[str, Any], path: str) -> Any:
         if payload.get("status") != "success":
@@ -214,18 +217,6 @@ class PrometheusReadOnlyClient(_ReadOnlyHTTPClient):
         params.extend([("start", start), ("end", end), ("limit", limit)])
         data = self._unwrap(self.get_json("/api/v1/series", params, timeout=timeout), "/api/v1/series")
         return data if isinstance(data, list) else []
-
-    def label_values(
-        self, label_name: str, *, matchers: list[str] | None = None,
-        start: float | None = None, end: float | None = None, timeout: float | None = None,
-    ) -> list[str]:
-        if not _PROM_LABEL_NAME_RE.match(label_name):
-            raise ValueError(f"invalid Prometheus label name: {label_name!r}")
-        params: list[tuple[str, Any]] = [("match[]", m) for m in (matchers or [])]
-        params.extend([("start", start), ("end", end)])
-        path = f"/api/v1/label/{label_name}/values"
-        data = self._unwrap(self.get_json(path, params, timeout=timeout), path)
-        return [str(v) for v in data] if isinstance(data, list) else []
 
     def query(self, promql: str, *, query_time: float | None = None, timeout: float | None = None) -> dict[str, Any]:
         data = self._unwrap(

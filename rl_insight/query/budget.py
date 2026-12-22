@@ -48,6 +48,7 @@ def enforce_json_budget(
     budget = int(max_bytes)
     if budget <= 0:
         raise ValueError(f"max_bytes must be positive, got {max_bytes!r}")
+    budget = min(budget, DEFAULT_MAX_RESPONSE_BYTES)
     if len(encode_json_bytes(payload)) <= budget:
         return payload
 

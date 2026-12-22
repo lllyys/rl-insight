@@ -271,9 +271,9 @@ class QueryClient:
             )
             source_status["prometheus"] = "ok"
             for labels in series_list:
-                proj = str(labels.get("project", "")).strip()
-                exp = str(labels.get("experiment_name", "")).strip()
-                if not proj or not exp:
+                proj = str(labels.get("project", ""))
+                exp = str(labels.get("experiment_name", ""))
+                if not proj.strip() or not exp.strip():
                     continue
                 if (project and proj != project) or (experiment_name and exp != experiment_name):
                     continue
@@ -305,9 +305,9 @@ class QueryClient:
                             continue
                         # Preserve full identity fields before deduplication.
                         attrs, _ = _decode_attrs(span.get("attributes"), max_attr_chars=None)
-                        proj = str(attrs.get("project", "")).strip()
-                        exp = str(attrs.get("experiment_name", "")).strip()
-                        if proj and exp:
+                        proj = str(attrs.get("project", ""))
+                        exp = str(attrs.get("experiment_name", ""))
+                        if proj.strip() and exp.strip():
                             pairs_in_trace.add((proj, exp))
                 for proj, exp in pairs_in_trace:
                     if (project and proj != project) or (experiment_name and exp != experiment_name):
@@ -474,7 +474,7 @@ class QueryClient:
     ) -> dict[str, Any]:
         eff_limit = max(1, min(int(limit), 500))
         label_parts = _prom_selectors(project, experiment_name)
-        matchers = ["{" + ",".join(label_parts) + "}"] if label_parts else None
+        matchers = ["{" + ",".join(label_parts) + "}"] if label_parts else ['{__name__=~".+"}']
         start_ts = end_ts = None
         truncation_reasons: list[str] = []
         if start is not None or end is not None or lookback_seconds is not None:
@@ -484,9 +484,8 @@ class QueryClient:
             if clamped:
                 truncation_reasons.append("time_window_clamped")
 
-        names = self.prometheus.label_values(
-            "__name__", matchers=matchers, start=start_ts, end=end_ts, timeout=timeout
-        )
+        series_list = self.prometheus.series(matchers, start=start_ts, end=end_ts, timeout=timeout)
+        names = {str(s["__name__"]) for s in series_list if isinstance(s, Mapping) and s.get("__name__")}
         try:
             pattern_re = re.compile(discover_pattern)
         except re.error as exc:
@@ -513,10 +512,14 @@ class QueryClient:
         extra_meta: dict[str, Any], truncation_reasons: list[str], max_bytes: int,
     ) -> dict[str, Any]:
         raw_results = data.get("result")
+        result_type = str(data.get("resultType") or "")
         reasons = list(truncation_reasons)
         series_out: list[dict[str, Any]] = []
         total_series = 0
-        if isinstance(raw_results, list):
+        if result_type in {"scalar", "string"} and isinstance(raw_results, list) and len(raw_results) == 2:
+            total_series = 1
+            series_out.append({"metric": {}, "value": raw_results})
+        elif isinstance(raw_results, list):
             total_series = len(raw_results)
             if total_series > max_series:
                 raw_results = raw_results[:max_series]
@@ -622,6 +625,7 @@ class QueryClient:
         raw_traces = raw.get("traces") or []
         partial = isinstance(raw_traces, list) and len(raw_traces) >= eff_limit
         traces_out: list[dict[str, Any]] = []
+        seen_spans: set[tuple[str, str]] = set()
         attr_truncations = 0
 
         for trace in raw_traces:
@@ -637,6 +641,12 @@ class QueryClient:
                 for sp in ss_spans:
                     if not isinstance(sp, Mapping):
                         continue
+                    span_id = str(sp.get("spanID") or sp.get("spanId") or "")
+                    if span_id:
+                        span_key = (tid, span_id)
+                        if span_key in seen_spans:
+                            continue
+                        seen_spans.add(span_key)
                     attrs, sp_trunc = _decode_attrs(sp.get("attributes"), max_attr_chars=eff_max_attr_chars)
                     attr_truncations += sp_trunc
                     start_ns = int(sp.get("startTimeUnixNano") or 0)
@@ -648,7 +658,7 @@ class QueryClient:
                     matched_spans.append(
                         {
                             "trace_id": tid,
-                            "span_id": str(sp.get("spanID") or sp.get("spanId") or ""),
+                            "span_id": span_id,
                             "name": sp_name,
                             "start_time_ns": start_ns,
                             "end_time_ns": end_ns,
@@ -687,6 +697,7 @@ class QueryClient:
     ) -> dict[str, Any]:
         raw = self.tempo.get_trace(trace_id, timeout=timeout)
         spans_out: list[dict[str, Any]] = []
+        seen_spans: set[tuple[str, str]] = set()
         truncation_reasons: list[str] = []
         attr_truncations = total_spans = 0
 
@@ -705,6 +716,13 @@ class QueryClient:
                 for sp in scope_span.get("spans") or []:
                     if not isinstance(sp, Mapping):
                         continue
+                    sp_tid = str(sp.get("traceId") or trace_id)
+                    sp_sid = str(sp.get("spanId") or "")
+                    if sp_sid:
+                        span_key = (sp_tid, sp_sid)
+                        if span_key in seen_spans:
+                            continue
+                        seen_spans.add(span_key)
                     total_spans += 1
                     attrs, sp_trunc = _decode_attrs(sp.get("attributes"), max_attr_chars=max_attr_chars)
                     attr_truncations += sp_trunc
@@ -714,8 +732,8 @@ class QueryClient:
                     span_name = str(sp.get("name") or "")
                     spans_out.append(
                         {
-                            "trace_id": str(sp.get("traceId") or trace_id),
-                            "span_id": str(sp.get("spanId") or ""),
+                            "trace_id": sp_tid,
+                            "span_id": sp_sid,
                             "parent_span_id": str(sp.get("parentSpanId") or ""),
                             "name": span_name,
                             "start_time_ns": start_ns,

@@ -573,3 +573,164 @@ def test_tempo_traceql_select_projection_and_custom_preservation() -> None:
             assert res_custom["traceql"] == custom_query
     finally:
         tempo.close()
+
+
+# ---------------------------------------------------------------------------
+# Review Round-1 Regressions (B1-B5 + PromQL scalar/string)
+# ---------------------------------------------------------------------------
+def test_review_b1_b2_upstream_cap_and_direct_budget_ceiling() -> None:
+    # B1: max_upstream_bytes > 10 MiB or <= 0 rejected at init
+    with pytest.raises(ValueError, match="max_upstream_bytes"):
+        QueryClient(max_upstream_bytes=10 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="max_upstream_bytes"):
+        QueryClient(max_upstream_bytes=0)
+
+    # B2: direct enforce_json_budget(max_bytes=50000) still capped at 32 KiB
+    items = [{"project": "p", "experiment_name": f"e-{i}-" + ("x" * 1000)} for i in range(60)]
+    payload = {
+        "experiments": items,
+        "total_experiments": len(items),
+        "returned_experiments": len(items),
+        "truncated": False,
+        "truncation_reasons": [],
+    }
+    trimmed = enforce_json_budget(payload, list_key="experiments", max_bytes=50_000)
+    assert len(encode_json_bytes(trimmed)) <= DEFAULT_MAX_RESPONSE_BYTES
+    assert trimmed["truncated"] is True
+    assert "response_bytes_budget" in trimmed["truncation_reasons"]
+
+
+def test_review_b3_span_dedup_same_trace_and_cross_trace_preservation() -> None:
+    def tempo_handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/search":
+            dup_span = {
+                "spanID": "shared_span_id",
+                "name": "step",
+                "startTimeUnixNano": "1000000000",
+                "durationNanos": "5000000",
+                "attributes": [],
+            }
+            payload = {
+                "traces": [
+                    {
+                        "traceID": "1111111111111111",
+                        "spanSets": [{"spans": [dup_span, dup_span]}],
+                        "spanSet": {"spans": [dup_span]},
+                    },
+                    {
+                        "traceID": "2222222222222222",
+                        "spanSets": [{"spans": [dup_span]}],
+                    },
+                ]
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        if path == "/api/traces/1111111111111111":
+            sp = {
+                "traceId": "1111111111111111",
+                "spanId": "shared_span_id",
+                "name": "step",
+                "startTimeUnixNano": "1000000000",
+                "endTimeUnixNano": "1005000000",
+                "attributes": [],
+            }
+            payload = {"batches": [{"resource": {"attributes": []}, "scopeSpans": [{"spans": [sp, sp]}]}]}
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        return 404, {}, b"{}"
+
+    tempo = _MockBackendServer(tempo_handler)
+    try:
+        client = QueryClient(tempo_url=tempo.base_url)
+        res_search = client.query_traces()
+        assert len(res_search["traces"]) == 2
+        # Deduplicated within trace 1, preserved in trace 2
+        assert len(res_search["traces"][0]["spans"]) == 1
+        assert len(res_search["traces"][1]["spans"]) == 1
+        assert res_search["traces"][0]["spans"][0]["trace_id"] == "1111111111111111"
+        assert res_search["traces"][1]["spans"][0]["trace_id"] == "2222222222222222"
+
+        res_detail = client.query_traces(trace_id="1111111111111111")
+        assert res_detail["total_spans"] == 1
+        assert len(res_detail["spans"]) == 1
+    finally:
+        tempo.close()
+
+
+def test_review_b4_b5_and_promql_scalar_string() -> None:
+    def prom_handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/v1/series":
+            payload = {
+                "status": "success",
+                "data": [
+                    {"__name__": "rl_loss", "project": "p1", "experiment_name": "run"},
+                    {"__name__": "rl_reward", "project": "p1", "experiment_name": "run "},
+                    {"__name__": "rl_ignored", "project": "   ", "experiment_name": "run"},
+                ],
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        if path == "/api/v1/query":
+            q = params.get("query", [""])[0]
+            if q == "1+1":
+                data = {"resultType": "scalar", "result": [1700000000, "2"]}
+            else:
+                data = {"resultType": "string", "result": [1700000000, "ok"]}
+            return 200, {"Content-Type": "application/json"}, json.dumps({"status": "success", "data": data}).encode()
+        return 404, {}, b"{}"
+
+    def tempo_handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/search":
+            payload = {
+                "traces": [
+                    {
+                        "traceID": "3333333333333333",
+                        "spanSets": [
+                            {
+                                "spans": [
+                                    {
+                                        "spanID": "s1",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "p1"}},
+                                            {"key": "experiment_name", "value": {"stringValue": "run"}},
+                                        ],
+                                    },
+                                    {
+                                        "spanID": "s2",
+                                        "attributes": [
+                                            {"key": "project", "value": {"stringValue": "p1"}},
+                                            {"key": "experiment_name", "value": {"stringValue": "run "}},
+                                        ],
+                                    },
+                                ]
+                            }
+                        ],
+                    }
+                ]
+            }
+            return 200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8")
+        return 404, {}, b"{}"
+
+    prom = _MockBackendServer(prom_handler)
+    tempo = _MockBackendServer(tempo_handler)
+    try:
+        client = QueryClient(prometheus_url=prom.base_url, tempo_url=tempo.base_url)
+
+        # B4: /api/v1/label/<name>/values blocked; discover uses /api/v1/series
+        with pytest.raises(ReadOnlyBackendError, match="blocked disallowed"):
+            client.prometheus.get_json("/api/v1/label/__name__/values")
+        disc = client.query_metrics(discover_pattern="^rl_")
+        assert disc["metrics"] == ["rl_ignored", "rl_loss", "rl_reward"]
+
+        # B5: "run" vs "run " preserved as distinct identities
+        exps = client.list_experiments()
+        names = {(e["project"], e["experiment_name"]) for e in exps["experiments"]}
+        assert names == {("p1", "run"), ("p1", "run ")}
+
+        # Suggestion: PromQL scalar & string results preserved
+        res_scalar = client.query_metrics(promql="1+1")
+        assert res_scalar["result_type"] == "scalar"
+        assert res_scalar["series"] == [{"metric": {}, "value": [1700000000, "2"]}]
+        res_str = client.query_metrics(promql='"ok"')
+        assert res_str["result_type"] == "string"
+        assert res_str["series"] == [{"metric": {}, "value": [1700000000, "ok"]}]
+    finally:
+        prom.close()
+        tempo.close()
