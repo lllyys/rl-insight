@@ -50,7 +50,8 @@ class _MockBackendServer:
                 status, headers, body = outer._handler_fn(parsed.path, params)
                 self.send_response(status)
                 for k, v in headers.items():
-                    self.send_header(k, v)
+                    if v is not None:
+                        self.send_header(k, v)
                 if "Content-Length" not in headers and body is not None:
                     self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -734,3 +735,27 @@ def test_review_b4_b5_and_promql_scalar_string() -> None:
     finally:
         prom.close()
         tempo.close()
+
+
+def test_b1_small_max_upstream_bytes_not_clamped_to_1024() -> None:
+    def handler(path: str, params: dict[str, list[str]]):
+        if path == "/api/v1/query":
+            body = b'{"status":"success"}'
+            return 200, {"Content-Type": "application/json", "Content-Length": str(len(body))}, body
+        if path == "/api/v1/series":
+            return 200, {"Content-Type": "application/json", "Content-Length": None}, b"{}"
+        return 404, {}, b"{}"
+
+    srv = _MockBackendServer(handler)
+    try:
+        client = QueryClient(prometheus_url=srv.base_url, max_upstream_bytes=1)
+        assert client.prometheus.max_upstream_bytes == 1
+        assert client.tempo.max_upstream_bytes == 1
+
+        with pytest.raises(ReadOnlyBackendError, match="Content-Length 20 exceeds hard cap of 1 bytes"):
+            client.prometheus.query("up")
+
+        with pytest.raises(ReadOnlyBackendError, match="body exceeded hard cap of 1 bytes"):
+            client.prometheus.series(["up"])
+    finally:
+        srv.close()

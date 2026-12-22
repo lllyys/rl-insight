@@ -130,7 +130,7 @@ class _ReadOnlyHTTPClient:
             raise ValueError(
                 f"max_upstream_bytes must be between 1 and {MAX_UPSTREAM_RESPONSE_BYTES}, got {max_upstream_bytes!r}"
             )
-        self.max_upstream_bytes = max(1024, upstream_cap)
+        self.max_upstream_bytes = upstream_cap
         handlers: list[Any] = [_NoRedirectHandler()]
         if is_loopback_host(urllib.parse.urlparse(self.base_url).hostname):
             handlers.append(urllib.request.ProxyHandler({}))
