@@ -63,17 +63,24 @@ def _parse_timestamp(value: Any, *, field_name: str) -> float:
             dt = datetime.fromisoformat(iso)
         except ValueError as exc:
             raise ValueError(f"invalid {field_name} timestamp: {value!r}") from exc
-        return (dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)).timestamp()
+        return (
+            dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        ).timestamp()
     raise ValueError(f"invalid {field_name} timestamp: {value!r}")
 
 
 def _resolve_time_range(
-    start: float | str | None, end: float | str | None, *,
-    lookback_seconds: float | None = None, default_lookback_seconds: float = 3600.0,
+    start: float | str | None,
+    end: float | str | None,
+    *,
+    lookback_seconds: float | None = None,
+    default_lookback_seconds: float = 3600.0,
     max_window_seconds: float | None = None,
 ) -> tuple[float, float, bool]:
     """Parse ``(start, end, window_clamped)`` from timestamps or lookback."""
-    end_ts = _parse_timestamp(end, field_name="end") if end is not None else _time.time()
+    end_ts = (
+        _parse_timestamp(end, field_name="end") if end is not None else _time.time()
+    )
     if start is not None:
         start_ts = _parse_timestamp(start, field_name="start")
     elif lookback_seconds is not None:
@@ -84,19 +91,29 @@ def _resolve_time_range(
         raise ValueError("start must be <= end")
     clamped = False
     if max_window_seconds is not None:
-        max_win = max(60.0, min(float(max_window_seconds), float(DEFAULT_MAX_WINDOW_SECONDS)))
+        max_win = max(
+            60.0, min(float(max_window_seconds), float(DEFAULT_MAX_WINDOW_SECONDS))
+        )
         if (end_ts - start_ts) > max_win:
             start_ts, clamped = end_ts - max_win, True
     return start_ts, end_ts, clamped
 
 
 def _optional_time_range(
-    start: float | str | None, end: float | str | None, lookback_seconds: float | None,
-    *, max_window_seconds: float | None = None,
+    start: float | str | None,
+    end: float | str | None,
+    lookback_seconds: float | None,
+    *,
+    max_window_seconds: float | None = None,
 ) -> tuple[float | None, float | None, bool]:
     if start is None and end is None and lookback_seconds is None:
         return None, None, False
-    return _resolve_time_range(start, end, lookback_seconds=lookback_seconds, max_window_seconds=max_window_seconds)
+    return _resolve_time_range(
+        start,
+        end,
+        lookback_seconds=lookback_seconds,
+        max_window_seconds=max_window_seconds,
+    )
 
 
 def _parse_duration_seconds(step: Any) -> float:
@@ -115,7 +132,12 @@ def _decode_otlp_value(raw: Any) -> Any:
     """Flatten an OTLP JSON AnyValue object into a compact Python scalar/list."""
     if not isinstance(raw, Mapping):
         return raw
-    for key, conv in (("stringValue", str), ("bytesValue", str), ("doubleValue", float), ("boolValue", bool)):
+    for key, conv in (
+        ("stringValue", str),
+        ("bytesValue", str),
+        ("doubleValue", float),
+        ("boolValue", bool),
+    ):
         if key in raw:
             return conv(raw[key])
     if "intValue" in raw:
@@ -145,7 +167,11 @@ def _decode_attrs(
 
     def _trim(val: Any) -> Any:
         nonlocal truncated_count
-        if max_attr_chars is not None and isinstance(val, str) and len(val) > max_attr_chars:
+        if (
+            max_attr_chars is not None
+            and isinstance(val, str)
+            and len(val) > max_attr_chars
+        ):
             truncated_count += 1
             return val[:max_attr_chars] + f"...[truncated:{len(val)}chars]"
         return val
@@ -154,7 +180,9 @@ def _decode_attrs(
         if not isinstance(item, Mapping) or not (key := str(item.get("key", ""))):
             continue
         val = _decode_otlp_value(item.get("value"))
-        out[key] = [_trim(elem) for elem in val] if isinstance(val, list) else _trim(val)
+        out[key] = (
+            [_trim(elem) for elem in val] if isinstance(val, list) else _trim(val)
+        )
     return out, truncated_count
 
 
@@ -170,7 +198,11 @@ def _downsample(values: list[Any], max_points: int) -> list[Any]:
 def _extract_span_sets(trace_summary: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Support both Tempo 2.6.1 ``spanSets`` (plural) and legacy ``spanSet`` (singular)."""
     raw_sets = trace_summary.get("spanSets")
-    sets = [s for s in raw_sets if isinstance(s, Mapping)] if isinstance(raw_sets, list) else []
+    sets = (
+        [s for s in raw_sets if isinstance(s, Mapping)]
+        if isinstance(raw_sets, list)
+        else []
+    )
     if isinstance(trace_summary.get("spanSet"), Mapping):
         sets.append(trace_summary["spanSet"])
     return sets
@@ -188,16 +220,26 @@ def _prom_selectors(
     return out
 
 
-def _is_metric_log_span(span_name: str, attrs: Mapping[str, Any], duration_ns: int) -> bool:
+def _is_metric_log_span(
+    span_name: str, attrs: Mapping[str, Any], duration_ns: int
+) -> bool:
     """Identify zero-duration metric_log events."""
-    if str(attrs.get("monitor.trace_segment", "")).strip() == "metric_log" or span_name == "metric_log":
+    if (
+        str(attrs.get("monitor.trace_segment", "")).strip() == "metric_log"
+        or span_name == "metric_log"
+    ):
         return True
     return duration_ns == 0 and ("metric.name" in attrs or "metric_name" in attrs)
 
 
 def _build_span_record(
-    sp: Mapping[str, Any], *, trace_id: str, seen_spans: set[tuple[str, str]],
-    max_attr_chars: int, default_name: str = "", resource_attrs: dict[str, Any] | None = None,
+    sp: Mapping[str, Any],
+    *,
+    trace_id: str,
+    seen_spans: set[tuple[str, str]],
+    max_attr_chars: int,
+    default_name: str = "",
+    resource_attrs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, int]:
     """Deduplicate a Tempo span, decode attributes, compute timing, and build its output dict."""
     is_detail = resource_attrs is not None
@@ -221,8 +263,11 @@ def _build_span_record(
         dur_ns = max(0, dur_ns)
     sp_name = str(sp.get("name") or default_name)
     record: dict[str, Any] = {
-        "trace_id": sp_tid, "span_id": sp_sid, "name": sp_name,
-        "start_time_ns": start_ns, "end_time_ns": end_ns,
+        "trace_id": sp_tid,
+        "span_id": sp_sid,
+        "name": sp_name,
+        "start_time_ns": start_ns,
+        "end_time_ns": end_ns,
         "duration_ms": round(dur_ns / 1_000_000.0, 6),
         "is_metric_log": _is_metric_log_span(sp_name, attrs, dur_ns),
         "attributes": attrs,
@@ -237,12 +282,20 @@ class QueryClient:
     """Unified read-only query client over Prometheus and Tempo."""
 
     def __init__(
-        self, *, prometheus_url: str = "http://127.0.0.1:9090", tempo_url: str = "http://127.0.0.1:3200",
-        timeout: float = 15.0, max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+        self,
+        *,
+        prometheus_url: str = "http://127.0.0.1:9090",
+        tempo_url: str = "http://127.0.0.1:3200",
+        timeout: float = 15.0,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_upstream_bytes: int = MAX_UPSTREAM_RESPONSE_BYTES,
     ) -> None:
-        self.prometheus = PrometheusReadOnlyClient(prometheus_url, timeout=timeout, max_upstream_bytes=max_upstream_bytes)
-        self.tempo = TempoReadOnlyClient(tempo_url, timeout=timeout, max_upstream_bytes=max_upstream_bytes)
+        self.prometheus = PrometheusReadOnlyClient(
+            prometheus_url, timeout=timeout, max_upstream_bytes=max_upstream_bytes
+        )
+        self.tempo = TempoReadOnlyClient(
+            tempo_url, timeout=timeout, max_upstream_bytes=max_upstream_bytes
+        )
         self.max_response_bytes = self._validate_budget(max_response_bytes)
 
     @staticmethod
@@ -253,17 +306,30 @@ class QueryClient:
         return min(budget, DEFAULT_MAX_RESPONSE_BYTES)
 
     def _resolve_max_bytes(self, override: int | None) -> int:
-        return self.max_response_bytes if override is None else min(self._validate_budget(override), self.max_response_bytes)
+        return (
+            self.max_response_bytes
+            if override is None
+            else min(self._validate_budget(override), self.max_response_bytes)
+        )
 
     def list_experiments(
-        self, *, project: str | None = None, experiment_name: str | None = None,
-        lookback_hours: float = 168.0, start: float | str | None = None, end: float | str | None = None,
-        limit: int = 100, timeout: float | None = None, max_response_bytes: int | None = None,
+        self,
+        *,
+        project: str | None = None,
+        experiment_name: str | None = None,
+        lookback_hours: float = 168.0,
+        start: float | str | None = None,
+        end: float | str | None = None,
+        limit: int = 100,
+        timeout: float | None = None,
+        max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
         eff_max_bytes = self._resolve_max_bytes(max_response_bytes)
         eff_limit = _clamp_int(limit, 1, 500)
         hours = max(0.05, min(float(lookback_hours), 720.0))
-        start_ts, end_ts, _ = _resolve_time_range(start, end, default_lookback_seconds=hours * 3600.0)
+        start_ts, end_ts, _ = _resolve_time_range(
+            start, end, default_lookback_seconds=hours * 3600.0
+        )
 
         records: dict[tuple[str, str], dict[str, Any]] = {}
         warnings: list[str] = []
@@ -272,11 +338,19 @@ class QueryClient:
         def _record(proj: str, exp: str, source: str, count_key: str) -> None:
             if not proj.strip() or not exp.strip():
                 return
-            if (project and proj != project) or (experiment_name and exp != experiment_name):
+            if (project and proj != project) or (
+                experiment_name and exp != experiment_name
+            ):
                 return
             ent = records.setdefault(
                 (proj, exp),
-                {"project": proj, "experiment_name": exp, "sources": set(), "prometheus_series_count": 0, "tempo_trace_count": 0},
+                {
+                    "project": proj,
+                    "experiment_name": exp,
+                    "sources": set(),
+                    "prometheus_series_count": 0,
+                    "tempo_trace_count": 0,
+                },
             )
             ent["sources"].add(source)
             ent[count_key] += 1
@@ -285,24 +359,46 @@ class QueryClient:
         prom_sel = _prom_selectors(project, experiment_name, require_non_empty=True)
         try:
             series_list = self.prometheus.series(
-                ["{" + ",".join(prom_sel) + "}"], start=start_ts, end=end_ts, limit=min(eff_limit * 10, 5000), timeout=timeout
+                ["{" + ",".join(prom_sel) + "}"],
+                start=start_ts,
+                end=end_ts,
+                limit=min(eff_limit * 10, 5000),
+                timeout=timeout,
             )
             source_status["prometheus"] = "ok"
             for labels in series_list:
-                _record(str(labels.get("project", "")), str(labels.get("experiment_name", "")), "prometheus", "prometheus_series_count")
+                _record(
+                    str(labels.get("project", "")),
+                    str(labels.get("experiment_name", "")),
+                    "prometheus",
+                    "prometheus_series_count",
+                )
         except ReadOnlyBackendError as exc:
             source_status["prometheus"] = "error"
             warnings.append(str(exc))
 
         # 2) Tempo /api/search using span.project and span.experiment_name
         tempo_preds = [
-            f'span.project = "{_quote_ql(project)}"' if project else 'span.project != ""',
-            f'span.experiment_name = "{_quote_ql(experiment_name)}"' if experiment_name else 'span.experiment_name != ""',
+            f'span.project = "{_quote_ql(project)}"'
+            if project
+            else 'span.project != ""',
+            f'span.experiment_name = "{_quote_ql(experiment_name)}"'
+            if experiment_name
+            else 'span.experiment_name != ""',
         ]
-        traceql = "{ " + " && ".join(tempo_preds) + " } | select(span.project, span.experiment_name)"
+        traceql = (
+            "{ "
+            + " && ".join(tempo_preds)
+            + " } | select(span.project, span.experiment_name)"
+        )
         try:
             tempo_resp = self.tempo.search(
-                traceql, start=int(start_ts), end=int(end_ts), limit=min(eff_limit * 5, 500), spss=1, timeout=timeout
+                traceql,
+                start=int(start_ts),
+                end=int(end_ts),
+                limit=min(eff_limit * 5, 500),
+                spss=1,
+                timeout=timeout,
             )
             source_status["tempo"] = "ok"
             for trace in tempo_resp.get("traces") or []:
@@ -314,8 +410,13 @@ class QueryClient:
                         if not isinstance(span, Mapping):
                             continue
                         # Preserve full identity fields before deduplication.
-                        attrs, _ = _decode_attrs(span.get("attributes"), max_attr_chars=None)
-                        proj, exp = str(attrs.get("project", "")), str(attrs.get("experiment_name", ""))
+                        attrs, _ = _decode_attrs(
+                            span.get("attributes"), max_attr_chars=None
+                        )
+                        proj, exp = (
+                            str(attrs.get("project", "")),
+                            str(attrs.get("experiment_name", "")),
+                        )
                         if proj.strip() and exp.strip():
                             pairs_in_trace.add((proj, exp))
                 for proj, exp in pairs_in_trace:
@@ -325,11 +426,18 @@ class QueryClient:
             warnings.append(str(exc))
 
         if all(status == "error" for status in source_status.values()):
-            raise ReadOnlyBackendError("Both Prometheus and Tempo failed: " + "; ".join(warnings))
+            raise ReadOnlyBackendError(
+                "Both Prometheus and Tempo failed: " + "; ".join(warnings)
+            )
 
-        sorted_items = [{**item, "sources": sorted(item["sources"])} for _, item in sorted(records.items())]
+        sorted_items = [
+            {**item, "sources": sorted(item["sources"])}
+            for _, item in sorted(records.items())
+        ]
         total_experiments = len(sorted_items)
-        truncation_reasons = ["experiment_limit"] if total_experiments > eff_limit else []
+        truncation_reasons = (
+            ["experiment_limit"] if total_experiments > eff_limit else []
+        )
         sorted_items = sorted_items[:eff_limit]
         result: dict[str, Any] = {
             "experiments": sorted_items,
@@ -342,21 +450,39 @@ class QueryClient:
         }
         if warnings:
             result["warnings"] = warnings
-        return enforce_json_budget(result, list_key="experiments", max_bytes=eff_max_bytes)
+        return enforce_json_budget(
+            result, list_key="experiments", max_bytes=eff_max_bytes
+        )
 
     def query_metrics(
-        self, *, metric: str | None = None, promql: str | None = None, discover_pattern: str | None = None,
-        project: str | None = None, experiment_name: str | None = None, mode: str | None = None,
-        time: float | str | None = None, start: float | str | None = None, end: float | str | None = None,
-        lookback_seconds: float | None = None, step: float | str | None = None,
-        max_points: int = DEFAULT_MAX_POINTS, max_series: int = DEFAULT_MAX_SERIES,
-        max_window_seconds: float = DEFAULT_MAX_WINDOW_SECONDS, limit: int = 100,
-        timeout: float | None = None, max_response_bytes: int | None = None,
+        self,
+        *,
+        metric: str | None = None,
+        promql: str | None = None,
+        discover_pattern: str | None = None,
+        project: str | None = None,
+        experiment_name: str | None = None,
+        mode: str | None = None,
+        time: float | str | None = None,
+        start: float | str | None = None,
+        end: float | str | None = None,
+        lookback_seconds: float | None = None,
+        step: float | str | None = None,
+        max_points: int = DEFAULT_MAX_POINTS,
+        max_series: int = DEFAULT_MAX_SERIES,
+        max_window_seconds: float = DEFAULT_MAX_WINDOW_SECONDS,
+        limit: int = 100,
+        timeout: float | None = None,
+        max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
         eff_max_bytes = self._resolve_max_bytes(max_response_bytes)
         provided = [
             name
-            for name, val in (("metric", metric), ("promql", promql), ("discover_pattern", discover_pattern))
+            for name, val in (
+                ("metric", metric),
+                ("promql", promql),
+                ("discover_pattern", discover_pattern),
+            )
             if val is not None and str(val).strip() != ""
         ]
         if len(provided) != 1:
@@ -364,43 +490,71 @@ class QueryClient:
                 "Exactly one of 'metric', 'promql', or 'discover_pattern' must be provided "
                 f"(got {provided or 'none'})."
             )
-        if provided[0] == "promql" and (project is not None or experiment_name is not None):
-            raise ValueError("'project' and 'experiment_name' cannot be combined with raw 'promql'.")
+        if provided[0] == "promql" and (
+            project is not None or experiment_name is not None
+        ):
+            raise ValueError(
+                "'project' and 'experiment_name' cannot be combined with raw 'promql'."
+            )
         if provided[0] == "discover_pattern":
             return self._discover_metrics(
-                project=project, experiment_name=experiment_name, discover_pattern=str(discover_pattern).strip(),
-                start=start, end=end, lookback_seconds=lookback_seconds,
-                max_window_seconds=max_window_seconds, limit=limit, timeout=timeout, max_bytes=eff_max_bytes,
+                project=project,
+                experiment_name=experiment_name,
+                discover_pattern=str(discover_pattern).strip(),
+                start=start,
+                end=end,
+                lookback_seconds=lookback_seconds,
+                max_window_seconds=max_window_seconds,
+                limit=limit,
+                timeout=timeout,
+                max_bytes=eff_max_bytes,
             )
 
         if provided[0] == "metric":
             raw_metric = str(metric).strip()
             if not _BARE_METRIC_RE.match(raw_metric):
-                raise ValueError(f"invalid bare metric name {raw_metric!r}; use 'promql' for expressions.")
+                raise ValueError(
+                    f"invalid bare metric name {raw_metric!r}; use 'promql' for expressions."
+                )
             selectors = _prom_selectors(project, experiment_name)
-            effective_promql = f"{raw_metric}{{{','.join(selectors)}}}" if selectors else raw_metric
+            effective_promql = (
+                f"{raw_metric}{{{','.join(selectors)}}}" if selectors else raw_metric
+            )
         else:
             effective_promql = str(promql).strip()
 
         inferred_mode = mode or (
-            "range" if (start is not None or end is not None or lookback_seconds is not None) else "instant"
+            "range"
+            if (start is not None or end is not None or lookback_seconds is not None)
+            else "instant"
         )
         eff_max_series = _clamp_int(max_series, 1, HARD_MAX_SERIES)
         eff_max_points = _clamp_int(max_points, 1, HARD_MAX_POINTS)
 
         if inferred_mode == "instant":
-            eval_ts = _parse_timestamp(time, field_name="time") if time is not None else None
-            data = self.prometheus.query(effective_promql, query_time=eval_ts, timeout=timeout)
+            eval_ts = (
+                _parse_timestamp(time, field_name="time") if time is not None else None
+            )
+            data = self.prometheus.query(
+                effective_promql, query_time=eval_ts, timeout=timeout
+            )
             return self._format_metric_result(
-                mode="instant", promql=effective_promql, data=data,
-                max_series=eff_max_series, max_points=eff_max_points,
+                mode="instant",
+                promql=effective_promql,
+                data=data,
+                max_series=eff_max_series,
+                max_points=eff_max_points,
                 extra_meta={"time": eval_ts} if eval_ts is not None else {},
-                truncation_reasons=[], max_bytes=eff_max_bytes,
+                truncation_reasons=[],
+                max_bytes=eff_max_bytes,
             )
 
         if inferred_mode == "range":
             start_ts, end_ts, window_clamped = _resolve_time_range(
-                start, end, lookback_seconds=lookback_seconds, max_window_seconds=max_window_seconds
+                start,
+                end,
+                lookback_seconds=lookback_seconds,
+                max_window_seconds=max_window_seconds,
             )
             truncation_reasons = ["time_window_clamped"] if window_clamped else []
             duration = max(1.0, end_ts - start_ts)
@@ -415,40 +569,73 @@ class QueryClient:
                     truncation_reasons.append("step_auto_increased")
                 else:
                     eff_step_seconds = requested_step
-            step_str = f"{int(eff_step_seconds)}s" if eff_step_seconds.is_integer() else f"{eff_step_seconds:.3f}s"
+            step_str = (
+                f"{int(eff_step_seconds)}s"
+                if eff_step_seconds.is_integer()
+                else f"{eff_step_seconds:.3f}s"
+            )
             data = self.prometheus.query_range(
-                effective_promql, start=start_ts, end=end_ts, step=step_str, timeout=timeout
+                effective_promql,
+                start=start_ts,
+                end=end_ts,
+                step=step_str,
+                timeout=timeout,
             )
             return self._format_metric_result(
-                mode="range", promql=effective_promql, data=data,
-                max_series=eff_max_series, max_points=eff_max_points,
+                mode="range",
+                promql=effective_promql,
+                data=data,
+                max_series=eff_max_series,
+                max_points=eff_max_points,
                 extra_meta={
                     "time_range": {"start": start_ts, "end": end_ts},
-                    "step": step_str, "step_adjusted": step_adjusted, "window_clamped": window_clamped,
+                    "step": step_str,
+                    "step_adjusted": step_adjusted,
+                    "window_clamped": window_clamped,
                 },
-                truncation_reasons=truncation_reasons, max_bytes=eff_max_bytes,
+                truncation_reasons=truncation_reasons,
+                max_bytes=eff_max_bytes,
             )
 
         raise ValueError(f"Unsupported query_metrics mode: {inferred_mode!r}")
 
     def _discover_metrics(
-        self, *, project: str | None, experiment_name: str | None, discover_pattern: str,
-        start: float | str | None, end: float | str | None, lookback_seconds: float | None,
-        max_window_seconds: float, limit: int, timeout: float | None, max_bytes: int,
+        self,
+        *,
+        project: str | None,
+        experiment_name: str | None,
+        discover_pattern: str,
+        start: float | str | None,
+        end: float | str | None,
+        lookback_seconds: float | None,
+        max_window_seconds: float,
+        limit: int,
+        timeout: float | None,
+        max_bytes: int,
     ) -> dict[str, Any]:
         eff_limit = _clamp_int(limit, 1, 500)
         label_parts = _prom_selectors(project, experiment_name)
-        matchers = ["{" + ",".join(label_parts) + "}"] if label_parts else ['{__name__=~".+"}']
+        matchers = (
+            ["{" + ",".join(label_parts) + "}"] if label_parts else ['{__name__=~".+"}']
+        )
         start_ts, end_ts, clamped = _optional_time_range(
             start, end, lookback_seconds, max_window_seconds=max_window_seconds
         )
         truncation_reasons = ["time_window_clamped"] if clamped else []
-        series_list = self.prometheus.series(matchers, start=start_ts, end=end_ts, timeout=timeout)
-        names = {str(s["__name__"]) for s in series_list if isinstance(s, Mapping) and s.get("__name__")}
+        series_list = self.prometheus.series(
+            matchers, start=start_ts, end=end_ts, timeout=timeout
+        )
+        names = {
+            str(s["__name__"])
+            for s in series_list
+            if isinstance(s, Mapping) and s.get("__name__")
+        }
         try:
             pattern_re = re.compile(discover_pattern)
         except re.error as exc:
-            raise ValueError(f"invalid discover_pattern regex {discover_pattern!r}: {exc}") from exc
+            raise ValueError(
+                f"invalid discover_pattern regex {discover_pattern!r}: {exc}"
+            ) from exc
         matched = sorted(n for n in names if pattern_re.search(n))
         total_metrics = len(matched)
         if total_metrics > eff_limit:
@@ -456,24 +643,40 @@ class QueryClient:
             truncation_reasons.append("metric_limit")
         return enforce_json_budget(
             {
-                "mode": "discover", "discover_pattern": discover_pattern, "metrics": matched,
-                "total_metrics": total_metrics, "returned_metrics": len(matched),
-                "truncated": bool(truncation_reasons), "truncation_reasons": truncation_reasons,
+                "mode": "discover",
+                "discover_pattern": discover_pattern,
+                "metrics": matched,
+                "total_metrics": total_metrics,
+                "returned_metrics": len(matched),
+                "truncated": bool(truncation_reasons),
+                "truncation_reasons": truncation_reasons,
             },
             list_key="metrics",
             max_bytes=max_bytes,
         )
 
     def _format_metric_result(
-        self, *, mode: str, promql: str, data: Mapping[str, Any], max_series: int, max_points: int,
-        extra_meta: dict[str, Any], truncation_reasons: list[str], max_bytes: int,
+        self,
+        *,
+        mode: str,
+        promql: str,
+        data: Mapping[str, Any],
+        max_series: int,
+        max_points: int,
+        extra_meta: dict[str, Any],
+        truncation_reasons: list[str],
+        max_bytes: int,
     ) -> dict[str, Any]:
         raw_results = data.get("result")
         result_type = str(data.get("resultType") or "")
         reasons = list(truncation_reasons)
         series_out: list[dict[str, Any]] = []
         total_series = 0
-        if result_type in {"scalar", "string"} and isinstance(raw_results, list) and len(raw_results) == 2:
+        if (
+            result_type in {"scalar", "string"}
+            and isinstance(raw_results, list)
+            and len(raw_results) == 2
+        ):
             total_series = 1
             series_out.append({"metric": {}, "value": raw_results})
         elif isinstance(raw_results, list):
@@ -498,22 +701,41 @@ class QueryClient:
 
         return enforce_json_budget(
             {
-                "mode": mode, "promql": promql, "result_type": result_type, "series": series_out,
-                "total_series": total_series, "returned_series": len(series_out),
-                "truncated": bool(reasons), "truncation_reasons": reasons, **extra_meta,
+                "mode": mode,
+                "promql": promql,
+                "result_type": result_type,
+                "series": series_out,
+                "total_series": total_series,
+                "returned_series": len(series_out),
+                "truncated": bool(reasons),
+                "truncation_reasons": reasons,
+                **extra_meta,
             },
             list_key="series",
             max_bytes=max_bytes,
         )
 
     def query_traces(
-        self, *, trace_id: str | None = None, traceql: str | None = None, project: str | None = None,
-        experiment_name: str | None = None, span_name: str | None = None, trace_segment: str | None = None,
-        global_step: int | None = None, metric_name: str | None = None, service_name: str | None = None,
-        start: float | str | None = None, end: float | str | None = None,
-        lookback_seconds: float | None = None, limit: int = DEFAULT_TRACE_LIMIT, spss: int = 3,
-        max_spans: int = DEFAULT_MAX_SPANS, max_attr_chars: int = DEFAULT_MAX_ATTR_CHARS,
-        timeout: float | None = None, max_response_bytes: int | None = None,
+        self,
+        *,
+        trace_id: str | None = None,
+        traceql: str | None = None,
+        project: str | None = None,
+        experiment_name: str | None = None,
+        span_name: str | None = None,
+        trace_segment: str | None = None,
+        global_step: int | None = None,
+        metric_name: str | None = None,
+        service_name: str | None = None,
+        start: float | str | None = None,
+        end: float | str | None = None,
+        lookback_seconds: float | None = None,
+        limit: int = DEFAULT_TRACE_LIMIT,
+        spss: int = 3,
+        max_spans: int = DEFAULT_MAX_SPANS,
+        max_attr_chars: int = DEFAULT_MAX_ATTR_CHARS,
+        timeout: float | None = None,
+        max_response_bytes: int | None = None,
     ) -> dict[str, Any]:
         eff_max_bytes = self._resolve_max_bytes(max_response_bytes)
         eff_max_attr_chars = _clamp_int(max_attr_chars, 16, HARD_MAX_ATTR_CHARS)
@@ -536,12 +758,22 @@ class QueryClient:
                 p
                 for p in (
                     f'span.project = "{_quote_ql(project)}"' if project else None,
-                    f'span.experiment_name = "{_quote_ql(experiment_name)}"' if experiment_name else None,
+                    f'span.experiment_name = "{_quote_ql(experiment_name)}"'
+                    if experiment_name
+                    else None,
                     f'name = "{_quote_ql(span_name)}"' if span_name else None,
-                    f'span."monitor.trace_segment" = "{_quote_ql(trace_segment)}"' if trace_segment else None,
-                    f"span.global_step = {int(global_step)}" if global_step is not None else None,
-                    f'span."metric.name" = "{_quote_ql(metric_name)}"' if metric_name else None,
-                    f'resource.service.name = "{_quote_ql(service_name)}"' if service_name else None,
+                    f'span."monitor.trace_segment" = "{_quote_ql(trace_segment)}"'
+                    if trace_segment
+                    else None,
+                    f"span.global_step = {int(global_step)}"
+                    if global_step is not None
+                    else None,
+                    f'span."metric.name" = "{_quote_ql(metric_name)}"'
+                    if metric_name
+                    else None,
+                    f'resource.service.name = "{_quote_ql(service_name)}"'
+                    if service_name
+                    else None,
                 )
                 if p
             ]
@@ -553,7 +785,9 @@ class QueryClient:
             eff_traceql,
             start=int(start_ts) if start_ts is not None else None,
             end=int(end_ts) if end_ts is not None else None,
-            limit=eff_limit, spss=eff_spss, timeout=timeout,
+            limit=eff_limit,
+            spss=eff_spss,
+            timeout=timeout,
         )
         raw_traces = raw.get("traces") or []
         partial = isinstance(raw_traces, list) and len(raw_traces) >= eff_limit
@@ -569,14 +803,19 @@ class QueryClient:
             matched_spans: list[dict[str, Any]] = []
             for span_set in _extract_span_sets(trace):
                 ss_spans = span_set.get("spans") or []
-                if isinstance(span_set.get("matched"), int) and span_set["matched"] > len(ss_spans):
+                if isinstance(span_set.get("matched"), int) and span_set[
+                    "matched"
+                ] > len(ss_spans):
                     partial = True
                 for sp in ss_spans:
                     if not isinstance(sp, Mapping):
                         continue
                     rec, sp_trunc = _build_span_record(
-                        sp, trace_id=tid, seen_spans=seen_spans,
-                        max_attr_chars=eff_max_attr_chars, default_name=root_name,
+                        sp,
+                        trace_id=tid,
+                        seen_spans=seen_spans,
+                        max_attr_chars=eff_max_attr_chars,
+                        default_name=root_name,
                     )
                     if rec is not None:
                         attr_truncations += sp_trunc
@@ -592,18 +831,30 @@ class QueryClient:
                 }
             )
 
-        truncation_reasons = ["attribute_value_truncated"] if attr_truncations > 0 else []
+        truncation_reasons = (
+            ["attribute_value_truncated"] if attr_truncations > 0 else []
+        )
         result: dict[str, Any] = {
-            "mode": "search", "traceql": eff_traceql, "traces": traces_out,
-            "returned_traces": len(traces_out), "partial": partial,
-            "truncated": bool(truncation_reasons), "truncation_reasons": truncation_reasons,
+            "mode": "search",
+            "traceql": eff_traceql,
+            "traces": traces_out,
+            "returned_traces": len(traces_out),
+            "partial": partial,
+            "truncated": bool(truncation_reasons),
+            "truncation_reasons": truncation_reasons,
         }
         if start_ts is not None and end_ts is not None:
             result["time_range"] = {"start": start_ts, "end": end_ts}
         return enforce_json_budget(result, list_key="traces", max_bytes=eff_max_bytes)
 
     def _get_trace_detail(
-        self, trace_id: str, *, max_spans: int, max_attr_chars: int, timeout: float | None, max_bytes: int
+        self,
+        trace_id: str,
+        *,
+        max_spans: int,
+        max_attr_chars: int,
+        timeout: float | None,
+        max_bytes: int,
     ) -> dict[str, Any]:
         raw = self.tempo.get_trace(trace_id, timeout=timeout)
         spans_out: list[dict[str, Any]] = []
@@ -626,8 +877,11 @@ class QueryClient:
                     if not isinstance(sp, Mapping):
                         continue
                     rec, sp_trunc = _build_span_record(
-                        sp, trace_id=trace_id, seen_spans=seen_spans,
-                        max_attr_chars=max_attr_chars, resource_attrs=resource_attrs,
+                        sp,
+                        trace_id=trace_id,
+                        seen_spans=seen_spans,
+                        max_attr_chars=max_attr_chars,
+                        resource_attrs=resource_attrs,
                     )
                     if rec is not None:
                         total_spans += 1
@@ -643,10 +897,14 @@ class QueryClient:
 
         return enforce_json_budget(
             {
-                "mode": "detail", "trace_id": trace_id, "spans": spans_out,
-                "total_spans": total_spans, "returned_spans": len(spans_out),
+                "mode": "detail",
+                "trace_id": trace_id,
+                "spans": spans_out,
+                "total_spans": total_spans,
+                "returned_spans": len(spans_out),
                 "partial": len(spans_out) < total_spans,
-                "truncated": bool(truncation_reasons), "truncation_reasons": truncation_reasons,
+                "truncated": bool(truncation_reasons),
+                "truncation_reasons": truncation_reasons,
             },
             list_key="spans",
             max_bytes=max_bytes,

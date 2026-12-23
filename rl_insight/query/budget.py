@@ -11,7 +11,14 @@ import json
 from typing import Any
 
 DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024  # 32 KiB hard ceiling
-_SECONDARY_LIST_KEYS = ("warnings", "series", "metrics", "traces", "spans", "experiments")
+_SECONDARY_LIST_KEYS = (
+    "warnings",
+    "series",
+    "metrics",
+    "traces",
+    "spans",
+    "experiments",
+)
 
 
 def encode_json_bytes(obj: Any) -> bytes:
