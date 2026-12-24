@@ -34,8 +34,9 @@ _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$", re.IGNORECASE)
 _DURATION_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 _TRACE_SEARCH_SELECT_CLAUSE = (
     "| select("
-    'span.project, span.experiment_name, span.lane_id, span."monitor.lane_id", '
-    'span."monitor.trace_segment", span."metric.name", span.metric_name'
+    "span.project, span.experiment_name, span.state_lane_id, span.state_name, "
+    'span.process_id, span.rank, span.replica, span."monitor.trace_segment", '
+    'span."metric.name", span.metric_name'
     ")"
 )
 

@@ -531,13 +531,18 @@ def test_tempo_traceql_select_projection_and_custom_preservation() -> None:
         for field in (
             "span.project",
             "span.experiment_name",
-            "span.lane_id",
-            'span."monitor.lane_id"',
+            "span.state_lane_id",
+            "span.state_name",
+            "span.process_id",
+            "span.rank",
+            "span.replica",
             'span."monitor.trace_segment"',
             'span."metric.name"',
             "span.metric_name",
         ):
             assert field in q_default
+        assert "span.lane_id" not in q_default
+        assert 'span."monitor.lane_id"' not in q_default
 
         res_proj = client.query_traces(project="proj-x", start=0, end=10)
         assert (
